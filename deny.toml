@@ -1,0 +1,63 @@
+# cargo-deny policy. Run: cargo deny check
+# The app ships for Windows only, so the graph is the Windows target graph.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+all-features = false
+no-default-features = false
+
+[advisories]
+# Known vulnerabilities always fail the check (not configurable in cargo-deny 0.18+).
+# Unmaintained or unsound crates fail as well, in the whole graph.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licences only. Anything else fails until the maintainer approves it.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "0BSD",
+    "CC0-1.0",
+    "Unlicense",
+]
+confidence-threshold = 0.93
+# MPL-2.0 is file-level copyleft, not permissive, so it is NOT allowed in
+# general. These crates come from Tauri itself and are used unmodified; each
+# exception needs the maintainer's OK.
+exceptions = [
+    # Build time only: tauri-utils HTML manipulation in tauri-build/tauri-codegen.
+    { crate = "selectors", allow = ["MPL-2.0"] },
+    { crate = "cssparser", allow = ["MPL-2.0"] },
+    { crate = "cssparser-macros", allow = ["MPL-2.0"] },
+    { crate = "dtoa-short", allow = ["MPL-2.0"] },
+    # Linked into the app: tauri -> dirs -> dirs-sys -> option-ext.
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+]
+
+[licenses.private]
+# Our own unpublished workspace crates carry no SPDX licence yet.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+# crates.io only: no git dependencies, no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

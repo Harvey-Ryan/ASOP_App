@@ -1,0 +1,13 @@
+[package]
+name = "asop-core"
+version = "0.1.0"
+description = "ASOP player core services. Pure Rust: no Tauri, no async runtime."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+url = "=2.5.9"
