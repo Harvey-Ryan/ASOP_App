@@ -1,0 +1,5 @@
+{
+  "_note": "All numbers cover the whole process tree, WebView2 children included.",
+  "tray_idle_game_closed": { "private_working_set_mb_max": 30, "cpu_percent_one_core_max": 0.1, "measure_seconds": 60 },
+  "overlay_in_game": { "private_working_set_mb_max": 150 }
+}

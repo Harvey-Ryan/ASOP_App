@@ -1,0 +1,82 @@
+/*
+ * Theme tokens: the only place the UI gets a colour.
+ * Every theme sets the same variables; switching theme = setting
+ * <html data-theme="..."> (no reload, no new files loaded).
+ *
+ * Sources (values carried over unchanged, contrast already checked to WCAG AA
+ * in citizen-uplink-integration tests/test_ui_tokens.py):
+ *   ASOP  - ASOP_Terminal apps/web/src/index.css (#181818, #212121, gold #B98A13
+ *           lifted to #CC9C22 so overlay text meets 4.5:1 over bright scenes)
+ *   Toad  - Toad Uplink pack 30 app.css (navy #06121F, mint #8FD14F, Bahnschrift)
+ *   Ship makers - Toad's look in the colours of ASOP's loadout page.
+ */
+
+:root {
+  /* State colours are fixed across themes, so "fine / warning / danger"
+     always read the same. From Toad Uplink app.css. */
+  --state-ok: #8fd14f;
+  --state-warn: #f2b134;
+  --state-danger: #ff3b30;
+  --state-info: #5aa9ff;
+
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Inter", sans-serif;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --overlay-alpha: 0.9;
+}
+
+/* The Toad look: Bahnschrift, near-square corners, upper-case rail labels. */
+[data-look="toad"] {
+  --font-ui: "Bahnschrift", "Segoe UI", sans-serif;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+}
+
+[data-theme="toad"] {
+  --bg: #06121f; --surface: #0b1a27; --surface-raised: #112332;
+  --border: #2a4632; --border-strong: #5f8a48;
+  --text: #c4d0da; --text-muted: #9fb0bd;
+  --accent: #8fd14f; --on-accent: #06121f;
+}
+[data-theme="asop"] {
+  --bg: #181818; --surface: #212121; --surface-raised: #2a2a2a;
+  --border: #333333; --border-strong: #7a7a7a;
+  --text: #e8e6e1; --text-muted: #ada9a0;
+  --accent: #cc9c22; --on-accent: #141414;
+}
+[data-theme="drake"] {
+  --bg: #15110d; --surface: #211a14; --surface-raised: #2a2119;
+  --border: #3b2f24; --border-strong: #8a7764;
+  --text: #e8dccd; --text-muted: #a8978a;
+  --accent: #ff8a1f; --on-accent: #15110d;
+}
+[data-theme="origin"] {
+  --bg: #f3f4f2; --surface: #ffffff; --surface-raised: #e6e8e5;
+  --border: #d3d6d2; --border-strong: #7d858a;
+  --text: #2a2f33; --text-muted: #545c62;
+  --accent: #1a6e66; --on-accent: #ffffff;
+}
+[data-theme="rsi"] {
+  --bg: #0b111c; --surface: #121b2a; --surface-raised: #182334;
+  --border: #1f2b40; --border-strong: #5e7290;
+  --text: #d3deec; --text-muted: #8a9bb3;
+  --accent: #5cb0ff; --on-accent: #0b111c;
+}
+[data-theme="aegis"] {
+  --bg: #121417; --surface: #1a1d21; --surface-raised: #22262b;
+  --border: #2d3238; --border-strong: #737c86;
+  --text: #dde2e7; --text-muted: #979fa8;
+  --accent: #f5776f; --on-accent: #121417;
+}
+[data-theme="anvil"] {
+  --bg: #0f130f; --surface: #161c16; --surface-raised: #1d251d;
+  --border: #283128; --border-strong: #6b7967;
+  --text: #d6dfd2; --text-muted: #939f8f;
+  --accent: #9ad25a; --on-accent: #0f130f;
+}
+[data-theme="misc"] {
+  --bg: #0e1415; --surface: #141c1d; --surface-raised: #1a2526;
+  --border: #243234; --border-strong: #668082;
+  --text: #d2e2e2; --text-muted: #8ca0a1;
+  --accent: #3cc9c1; --on-accent: #0e1415;
+}

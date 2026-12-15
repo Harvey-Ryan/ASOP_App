@@ -1,0 +1,98 @@
+# ASOP Player: architecture
+
+One Windows tray app for Star Citizen players on ASOP servers. Product decisions:
+the product spec (Claude Doc "ASOP player app: product spec"). This file says how
+the code is laid out and what every module may and may not do.
+
+## Priorities (outrank features)
+
+1. **Security.** Device-code sign-in only; token in Windows Credential Manager;
+   least-privilege IPC; named hosts only; read only files CIG hands out.
+2. **Small footprint.** Tray under 30 MB and 0.1% of one core with the game
+   closed; under 150 MB with the overlay up in game. Measured in CI every build.
+
+## Shape
+
+```
+asop-player (one process, Rust, Tauri 2)
+├─ core/                    maintainer-owned
+│  ├─ auth        device-code sign-in, token in Credential Manager (DPAPI)
+│  ├─ asop        ONE HTTPS client + ONE live alert stream, per selected server
+│  ├─ game        ONE game watcher (process start/stop, event-driven)
+│  ├─ gamelog     ONE Game.log reader (file events; 2 s safety read only while game runs)
+│  ├─ notify      notification hub -> Windows toasts / overlay banner
+│  ├─ modules     registry: each module = start()/stop(); off = nothing alive
+│  ├─ jobs        short-lived child jobs for heavy work (p4k extraction, text build)
+│  ├─ settings    one JSON file in %APPDATA%, schema-versioned
+│  ├─ net         host allowlist enforced in one place
+│  └─ update      signed manifest (ed25519 key built in)
+├─ modules/
+│  ├─ asop_ui     events, sign-ups, jobs, market, loot, roles, notices, presence
+│  ├─ sos         help calls + party (part of ASOP core per spec, own scope)
+│  ├─ overlay     one click-through window, exists only while the game runs
+│  ├─ launcher    launcher tab, one-shot elevated helper, hash-checked, backup
+│  ├─ textpack    job: build global.ini from Data.p4k
+│  ├─ blueprints  Game.log subscriber + loc-key store + ASOP sync
+│  └─ telematics  gRPC TelemetryStream reader, opened only on demand
+└─ ui/ (TypeScript, no framework runtime heavier than needed)
+   ├─ main window  web view destroyed when closed to tray
+   └─ overlay      separate minimal bundle
+```
+
+Modules never open their own sockets, timers, threads or file watchers. They
+subscribe to core services. A module that is switched off holds nothing.
+
+## Footprint rules
+
+- Main window web view is **destroyed** on close-to-tray, recreated on open.
+- Overlay window exists only between game start and game exit.
+- No polling while the game is closed. Everything waits on OS events.
+- Heavy work runs in a child process (`jobs`) and exits when done.
+- Telemetry stream opens only while a screen, an SOS call or a party needs it.
+- Budget file `budget.json` is checked by CI on a Windows runner: idle tray
+  private working set and CPU over 60 s.
+
+## Security rules
+
+- **IPC:** each window gets a Tauri capability file listing exactly the
+  commands it may call. The overlay cannot call sign-in, settings writes or
+  the launcher helper.
+- **Content policy:** `default-src 'self'`; no remote scripts, no `eval`, no
+  inline scripts. All UI assets bundled.
+- **Network:** `core/net` refuses any host not in the allowlist: the ASOP
+  host(s), GitHub releases (updates, pictures), ASOP-signed model links.
+  TLS via rustls; no invalid-cert overrides.
+- **Token:** Credential Manager only; never in settings, logs, crash files or
+  IPC responses to the UI. Scopes requested per module when switched on.
+- **Game:** read Game.log, Data.p4k, the telemetry stream, the game's text
+  files. Never game memory, DLL injection or hooks.
+- **Privileges:** runs as the user. Only the launcher helper elevates, once,
+  and checks the launcher file's hash, keeps a backup, restores on switch-off.
+- **Privacy:** health, oxygen and fuel leave the PC only during a live SOS
+  call or party. Logs strip tokens, Discord ids, RSI handles and user paths.
+  Error reports are opt-in.
+- **Supply chain:** every dependency pinned (`Cargo.lock`, `package-lock.json`),
+  `cargo audit`/`cargo deny` and `npm audit` in CI; a new dependency needs the
+  maintainer's OK.
+- **Installer code signing:** deferred. Update manifests are still signed.
+
+## Themes
+
+`ui/src/theme/themes.css` holds every colour. Themes: Toad Uplink (default),
+ASOP, and the ship makers (Drake, Origin, RSI, Aegis, Anvil, MISC). Switching
+sets `data-theme` / `data-look` on `<html>`; nothing reloads. Light themes are
+never drawn over the game. CI checks WCAG AA contrast for every theme.
+
+## ASOP contract
+
+The app is a client of ASOP's `/api/desktop` OpenAPI contract
+(ASOP_Terminal `packages/shared/openapi/`). A pinned copy lives in
+`contract/openapi/`; Rust and TypeScript types are generated from it; CI fails
+if the pinned copy and generated types drift. New routes go into ASOP's
+contract first, through ASOP_Terminal's own rules.
+
+## Proof
+
+Nothing is done without proof attached to its pull request: CI results,
+measured footprint numbers, screenshots, or the maintainer's checklist run
+for things only his PC can show (in-game checks).
