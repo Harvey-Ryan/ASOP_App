@@ -713,7 +713,7 @@ pub(crate) mod tests {
             "\n",
             r#"{ "t":"x", "[main]": "no path here StarCitizen" }"#,
             "\n",
-            r#"{ "t":"x", "[main]": "C:\\Users\\x\\AppData\\Roaming\\rsilauncher\\cache" }"#,
+            r#"{ "t":"x", "[main]": "C:\\ProgramData\\rsilauncher\\cache" }"#,
         );
         assert_eq!(
             launcher_log_roots(log),
