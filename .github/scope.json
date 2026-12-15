@@ -1,10 +1,60 @@
 {
   "_doc": "Every file belongs to exactly one section. First matching prefix wins. See docs/RULES.md.",
   "sections": [
-    { "name": "core", "prefixes": ["docs/", ".github/", "scripts/guardrails/", "budget.json", "CLAUDE.md", "AGENTS.md", "src-tauri/capabilities/", "src-tauri/tauri.conf.json", "src-tauri/Cargo.toml", "Cargo.toml", "Cargo.lock", "package.json", "package-lock.json", "deny.toml", "contract/", "src-tauri/src/core/", "src-tauri/src/main.rs", "src-tauri/src/lib.rs", "src-tauri/build.rs", "ui/src/theme/"] },
-    { "name": "modules", "prefixes": ["src-tauri/src/modules/"] },
-    { "name": "ui", "prefixes": ["ui/"] },
-    { "name": "tools", "prefixes": ["tools/", "scripts/"] }
+    {
+      "name": "core",
+      "prefixes": [
+        "docs/",
+        ".github/",
+        "scripts/guardrails/",
+        "budget.json",
+        "CLAUDE.md",
+        "AGENTS.md",
+        "src-tauri/capabilities/",
+        "src-tauri/tauri.conf.json",
+        "src-tauri/Cargo.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "package.json",
+        "package-lock.json",
+        "deny.toml",
+        "contract/",
+        "src-tauri/src/core/",
+        "src-tauri/src/main.rs",
+        "src-tauri/src/lib.rs",
+        "src-tauri/build.rs",
+        "ui/src/theme/",
+        "crates/core/",
+        "ui/index.html",
+        "ui/package.json",
+        "ui/package-lock.json",
+        "ui/vite.config.ts",
+        "ui/tsconfig.json",
+        "ui/src/main.ts",
+        ".github/scripts/",
+        ".gitignore",
+        "README.md"
+      ]
+    },
+    {
+      "name": "modules",
+      "prefixes": [
+        "src-tauri/src/modules/"
+      ]
+    },
+    {
+      "name": "ui",
+      "prefixes": [
+        "ui/"
+      ]
+    },
+    {
+      "name": "tools",
+      "prefixes": [
+        "tools/",
+        "scripts/"
+      ]
+    }
   ],
   "max_files_per_pr": 30
 }

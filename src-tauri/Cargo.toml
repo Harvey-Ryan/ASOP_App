@@ -1,0 +1,21 @@
+[package]
+name = "asop-player"
+version = "0.1.0"
+description = "ASOP player tray app"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+[dependencies]
+asop-core = { path = "../crates/core" }
+tauri = { version = "=2.13.1", default-features = false, features = ["tray-icon", "wry", "common-controls-v6", "compression"] }
+tauri-plugin-single-instance = "=2.5.5"
+
+[features]
+default = ["custom-protocol"]
+# Serve the bundled ui/dist. Build with --no-default-features to use the Vite dev server.
+custom-protocol = ["tauri/custom-protocol"]

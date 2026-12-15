@@ -1,0 +1,90 @@
+name: Windows
+on:
+  pull_request:
+  push:
+    # main, plus phase0/* spike branches so they get proof before a PR exists.
+    branches: [main, "phase0/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_DENY_VERSION: 0.22.3
+jobs:
+  build-test-measure:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Toolchain versions
+        run: |
+          rustup show active-toolchain
+          cargo --version
+          node --version
+          npm --version
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-cargo-
+
+      - name: npm ci
+        working-directory: ui
+        run: npm ci
+
+      - name: npm audit
+        working-directory: ui
+        run: npm audit --audit-level=high
+
+      - name: Build UI (typecheck + vite)
+        working-directory: ui
+        run: npm run build
+
+      - name: cargo test --workspace
+        run: cargo test --workspace --locked
+
+      - name: Cache cargo-deny
+        id: deny-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny.exe
+          key: cargo-deny-${{ env.CARGO_DENY_VERSION }}-windows
+
+      - name: Install cargo-deny
+        if: steps.deny-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-deny --version ${{ env.CARGO_DENY_VERSION }} --locked
+
+      - name: cargo deny check
+        run: cargo deny --locked check
+
+      - name: Release build (no installer bundle)
+        run: cargo build --release --locked -p asop-player
+
+      - name: Measure footprint
+        shell: pwsh
+        run: ./.github/scripts/measure_footprint.ps1 -Exe target/release/asop-player.exe -Budget budget.json -Report footprint-report.json
+
+      - name: Upload footprint report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: footprint-report
+          path: footprint-report.json
+          if-no-files-found: warn
