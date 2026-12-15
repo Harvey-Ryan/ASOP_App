@@ -130,6 +130,12 @@ pub(crate) struct DirWatch {
     filter: FILE_NOTIFY_CHANGE,
 }
 
+// SAFETY: the OVERLAPPED holds raw handles (its event) and the kernel may
+// write into the boxed buffer while a read is pending; both are owned by this
+// value, used by one thread at a time (`&mut self`), and the pending read is
+// cancelled and drained in `drop` on whichever thread drops it.
+unsafe impl Send for DirWatch {}
+
 impl DirWatch {
     /// Open the folder (read sharing for everybody, so the game and the
     /// launcher can rename, write and delete in it) and arm the first read.
