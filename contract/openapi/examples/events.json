@@ -1,0 +1,77 @@
+{
+  "success": true,
+  "data": {
+    "serverNow": "2026-12-03T20:15:00.000Z",
+    "events": [
+      {
+        "id": "clx7event0001",
+        "name": "Pyro salvage op",
+        "hostGuildId": "1100000000000000919",
+        "hostName": "Fleet 919",
+        "hostTag": "F919",
+        "guildId": "1100000000000000919",
+        "startTime": "2026-12-03T20:25:00.000Z",
+        "endTime": "2026-12-03T23:00:00.000Z",
+        "phase": "soon",
+        "startVersion": "14846842",
+        "musterPoint": "Seraphim Station, hangar 04",
+        "briefingSummary": "Strip the two Reclaimer wrecks before the Pyro gate patrol returns.",
+        "vcNames": ["Ops 1"],
+        "threadUrl": "https://discord.com/channels/1100000000000000919/1300000000000000001",
+        "webUrl": "https://asop.example/dashboard/servers/1100000000000000919/events/clx7event0001",
+        "briefingUrl": "https://asop.example/dashboard/servers/1100000000000000919/events/clx7event0001/briefing",
+        "yes": 6,
+        "maybe": 1,
+        "slots": 8,
+        "roles": [
+          { "key": "pilot", "name": "Pilot", "count": 2, "taken": 2, "waiting": 1, "forMe": false },
+          { "key": "salvage", "name": "Salvage crew", "count": 4, "taken": 3, "waiting": 0, "forMe": true },
+          { "key": "escort", "name": "Escort", "count": 2, "taken": 1, "waiting": 0, "forMe": false }
+        ],
+        "mine": {
+          "status": "yes",
+          "role": "salvage",
+          "roleName": "Salvage crew",
+          "waitlistRole": "pilot",
+          "waitlistRoleName": "Pilot",
+          "waitlistPlace": 1
+        },
+        "canChange": true
+      },
+      {
+        "id": "clx7event0003",
+        "name": "Joint bunker sweep",
+        "hostGuildId": "1200000000000000777",
+        "hostName": "Ally Corp",
+        "hostTag": "ALY",
+        "guildId": "1100000000000000919",
+        "startTime": "2026-12-05T19:00:00.000Z",
+        "endTime": null,
+        "phase": "upcoming",
+        "startVersion": "14848170",
+        "musterPoint": null,
+        "briefingSummary": null,
+        "vcNames": [],
+        "threadUrl": null,
+        "webUrl": "https://asop.example/dashboard/servers/1100000000000000919/events/clx7event0003",
+        "briefingUrl": null,
+        "yes": 3,
+        "maybe": 0,
+        "slots": null,
+        "roles": [],
+        "mine": {
+          "status": "none",
+          "role": null,
+          "roleName": null,
+          "waitlistRole": null,
+          "waitlistRoleName": null,
+          "waitlistPlace": null
+        },
+        "canChange": true
+      }
+    ],
+    "more": 0,
+    "hiddenServers": 1,
+    "serversUnavailable": false
+  }
+}

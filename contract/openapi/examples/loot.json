@@ -1,0 +1,129 @@
+{
+  "success": true,
+  "data": {
+    "serverNow": "2026-12-03T20:15:00.000Z",
+    "serversUnavailable": false,
+    "hiddenGuilds": 1,
+    "drafts": [
+      {
+        "sessionId": "clx7draft0001",
+        "guildId": "1100000000000000919",
+        "guildTag": "F919",
+        "eventId": "clx7event0001",
+        "eventName": "Pyro salvage op",
+        "myTurn": true,
+        "picksBeforeMe": 0,
+        "round": 1,
+        "totalRounds": 2,
+        "itemsLeftCount": 3,
+        "itemsLeft": [
+          { "itemId": "clx7item0001", "name": "P4-AR Rifle", "quantity": 1, "qualityLevel": null },
+          { "itemId": "clx7item0002", "name": "Quantanium", "quantity": 12, "qualityLevel": 640 },
+          { "itemId": "clx7item0003", "name": "ORC-mkX Armor Core", "quantity": 1, "qualityLevel": null }
+        ],
+        "pickPath": "guilds/1100000000000000919/loot/sessions/clx7draft0001/pick"
+      },
+      {
+        "sessionId": "clx7draft0002",
+        "guildId": "1100000000000000919",
+        "guildTag": "F919",
+        "eventId": null,
+        "eventName": "Hangar clear-out",
+        "myTurn": false,
+        "picksBeforeMe": 2,
+        "round": 1,
+        "totalRounds": 3,
+        "itemsLeftCount": 31,
+        "itemsLeft": [
+          { "itemId": "clx7item0101", "name": "Arrowhead Sniper Rifle", "quantity": 1, "qualityLevel": null }
+        ],
+        "pickPath": "guilds/1100000000000000919/loot/sessions/clx7draft0002/pick"
+      },
+      {
+        "sessionId": "clx7draft0003",
+        "guildId": "1200000000000000777",
+        "guildTag": "ALY",
+        "eventId": "clx7event0003",
+        "eventName": "Joint bunker sweep",
+        "myTurn": false,
+        "picksBeforeMe": null,
+        "round": 1,
+        "totalRounds": 2,
+        "itemsLeftCount": 0,
+        "itemsLeft": [],
+        "pickPath": "guilds/1200000000000000777/loot/sessions/clx7draft0003/pick"
+      }
+    ],
+    "wins": [
+      {
+        "itemName": "Medical Beacon Kit",
+        "quantity": 2,
+        "winner": { "discordId": "400000000000001001", "username": "Vex" },
+        "mine": true,
+        "delivered": true,
+        "assignedAt": "2026-12-02T22:41:00.000Z",
+        "guildTag": "F919",
+        "eventName": "Pyro salvage op"
+      },
+      {
+        "itemName": "Hull scraps",
+        "quantity": 40,
+        "winner": { "discordId": "400000000000001001", "username": "Vex" },
+        "mine": true,
+        "delivered": null,
+        "assignedAt": "2026-11-29T19:05:00.000Z",
+        "guildTag": "ALY",
+        "eventName": "Joint bunker sweep"
+      }
+    ],
+    "lastOp": {
+      "sessionId": "clx7loot0009",
+      "guildId": "1100000000000000919",
+      "guildTag": "F919",
+      "eventId": "clx7event0009",
+      "eventName": "Pyro salvage op",
+      "status": "COMPLETED",
+      "completedAt": "2026-12-02T23:00:00.000Z",
+      "rows": [
+        {
+          "itemName": "Medical Beacon Kit",
+          "quantity": 2,
+          "winner": { "discordId": "400000000000001001", "username": "Vex" },
+          "mine": true,
+          "delivered": true,
+          "assignedAt": "2026-12-02T22:41:00.000Z"
+        },
+        {
+          "itemName": "Laranite",
+          "quantity": 8,
+          "winner": { "discordId": "400000000000001002", "username": "Kestrel" },
+          "mine": false,
+          "delivered": false,
+          "assignedAt": "2026-12-02T22:43:00.000Z"
+        },
+        {
+          "itemName": "Cracked visor",
+          "quantity": 1,
+          "winner": null,
+          "mine": false,
+          "delivered": null,
+          "assignedAt": null
+        }
+      ],
+      "more": 0
+    },
+    "undelivered": [
+      {
+        "guildId": "1100000000000000919",
+        "guildTag": "F919",
+        "sessionId": "clx7loot0009",
+        "eventName": "Pyro salvage op",
+        "itemName": "Laranite",
+        "quantity": 8,
+        "winner": { "discordId": "400000000000001002", "username": "Kestrel" },
+        "assignedAt": "2026-12-02T22:43:00.000Z"
+      }
+    ],
+    "canSeeUndelivered": true
+  }
+}

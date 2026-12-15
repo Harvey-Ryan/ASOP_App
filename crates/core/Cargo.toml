@@ -11,3 +11,12 @@ publish.workspace = true
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 url = "=2.5.9"
+# HTTPS client: blocking, no async runtime. rustls only (no native-tls), no
+# compression, no cookies, no proxy support compiled in beyond ureq's core.
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+# TLS: ring crypto provider only (no aws-lc-rs, no C++/cmake build).
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(windows)'.dependencies]
+# Already in the tree through Tauri; adds only the Credential Manager bindings.
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials"] }

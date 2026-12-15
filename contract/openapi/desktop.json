@@ -1,0 +1,4046 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ASOP desktop API (/api/desktop)",
+    "version": "1.79.0",
+    "description": "Every route under /api/desktop, the API desktop apps (ASOP Overlay) use. ASOP Terminal owns this file;\nthe app keeps a pinned copy (smart-citizen-ASOP docs/api/) and its CI fails when that copy and this one differ.\nThe overlay tab routes are described in desktop-tabs.json and referenced from here.\n\nRules: a route under /api/desktop is added here in the same pull request (apps/api desktopContract.test.ts\nfails otherwise, and checks real answers against these schemas). Answers may gain fields; a field is never\nremoved or retyped while an app version that reads it is supported. Token routes answer 401 when the token\nis missing, revoked or idle for 90 days, and 403 code missing_scope when it lacks the scope listed."
+  },
+  "servers": [
+    {
+      "url": "/api"
+    }
+  ],
+  "security": [
+    {
+      "desktopToken": []
+    }
+  ],
+  "paths": {
+    "/desktop/alerts": {
+      "get": {
+        "operationId": "alerts",
+        "summary": "Overlay alerts to show now",
+        "security": [
+          {
+            "desktopToken": ["alerts:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data", "serverNow"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Alert"
+                      }
+                    },
+                    "serverNow": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/alerts/ack": {
+      "post": {
+        "operationId": "ackAlert",
+        "summary": "Dismiss an alert on every device",
+        "security": [
+          {
+            "desktopToken": ["alerts:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/desktop/alerts/stream": {
+      "get": {
+        "operationId": "alertsStream",
+        "summary": "Server-sent 'fetch again' notices",
+        "security": [
+          {
+            "desktopToken": ["alerts:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream: ': ping' comments every 25 s and 'data: {\"refetch\":true,\"kinds\":[...]}' notices (v1.72.0: kinds = the parts that changed, from 'loot', 'events' and (v1.74.0, tokens with help:read) 'help' and (v1.75.0, tokens with party:read) 'party'; empty or missing = refetch everything). The server ends it after 30 min; Railway's edge after 15 min. Reconnect.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/app/latest": {
+      "get": {
+        "operationId": "appLatest",
+        "summary": "Signed update feed (public)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppFeed"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "app",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["asop-overlay"]
+            }
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["stable", "beta"]
+            }
+          }
+        ]
+      }
+    },
+    "/desktop/blueprints": {
+      "put": {
+        "operationId": "putBlueprints",
+        "summary": "Upload owned-blueprint changes",
+        "security": [
+          {
+            "desktopToken": ["blueprints:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/BlueprintSyncResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["batchId", "changes"],
+                "properties": {
+                  "batchId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "changes": {
+                    "type": "array",
+                    "maxItems": 500,
+                    "items": {
+                      "$ref": "#/components/schemas/BlueprintChangeIn"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "getBlueprints",
+        "summary": "The person's own owned-blueprint rows",
+        "security": [
+          {
+            "desktopToken": ["blueprints:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/OwnedBlueprint"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/device/start": {
+      "post": {
+        "operationId": "deviceStart",
+        "summary": "Start a device-code sign-in (public)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/DeviceLinkStart"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "appVersion": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/desktop/device/token": {
+      "post": {
+        "operationId": "deviceToken",
+        "summary": "Poll for the token (public)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/DeviceToken"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error"
+          },
+          "428": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "description": "428 error 'authorization_pending': keep polling. 403 refused, 410 expired or used.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["deviceCode"],
+                "properties": {
+                  "deviceCode": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/desktop/events": {
+      "$ref": "desktop-tabs.json#/paths/~1desktop~1events"
+    },
+    "/desktop/guilds": {
+      "get": {
+        "operationId": "blueprintGuilds",
+        "summary": "The person's ASOP servers and whether they can see blueprints there",
+        "security": [
+          {
+            "desktopToken": ["blueprints:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BlueprintGuild"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/guilds/{guildId}/blueprints": {
+      "get": {
+        "operationId": "blueprintOwners",
+        "summary": "Who in a server owns a blueprint (self-reported)",
+        "security": [
+          {
+            "desktopToken": ["blueprints:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/BlueprintOwners"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "guildId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/desktop/guilds/{guildId}/events/{eventId}/rsvp": {
+      "put": {
+        "operationId": "putRsvp",
+        "summary": "Sign up or say maybe (the website's handler)",
+        "security": [
+          {
+            "desktopToken": ["events:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/WebsiteEvent"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "guildId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "role": {
+                    "type": ["string", "null"]
+                  },
+                  "tentative": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteRsvp",
+        "summary": "Leave the event",
+        "security": [
+          {
+            "desktopToken": ["events:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/WebsiteEvent"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "guildId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/desktop/guilds/{guildId}/events/{eventId}/waitlist": {
+      "put": {
+        "operationId": "putWaitlist",
+        "summary": "Join a role's waitlist",
+        "security": [
+          {
+            "desktopToken": ["events:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/WebsiteEvent"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "guildId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["role"],
+                "properties": {
+                  "role": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteWaitlist",
+        "summary": "Leave the waitlist",
+        "security": [
+          {
+            "desktopToken": ["events:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/WebsiteEvent"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "guildId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/desktop/guilds/{guildId}/jobs/{jobId}/leave": {
+      "$ref": "desktop-tabs.json#/paths/~1desktop~1guilds~1{guildId}~1jobs~1{jobId}~1leave"
+    },
+    "/desktop/guilds/{guildId}/jobs/{jobId}/take": {
+      "$ref": "desktop-tabs.json#/paths/~1desktop~1guilds~1{guildId}~1jobs~1{jobId}~1take"
+    },
+    "/desktop/guilds/{guildId}/loot/sessions/{sessionId}/pick": {
+      "$ref": "desktop-tabs.json#/paths/~1desktop~1guilds~1{guildId}~1loot~1sessions~1{sessionId}~1pick"
+    },
+    "/desktop/help": {
+      "get": {
+        "operationId": "helpCalls",
+        "summary": "Your open help call and the calls you can see (open, then closed in the last 15 min)",
+        "description": "A call shows to people who are viewers in a server the caller is in, and to anyone already on their way. The in-game name, game server and vitals are only on open calls. Off (404 code not_enabled) unless the server sets DESKTOP_HELP=on.",
+        "security": [
+          {
+            "desktopToken": ["help:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Help"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "openHelp",
+        "summary": "Open your help call, or update the one already open",
+        "description": "One open call per person; it closes by itself 30 minutes after it opened. At most one new call per 30 s and 12 a day (429). Off (404 code not_enabled) unless the server sets DESKTOP_HELP=on.",
+        "security": [
+          {
+            "desktopToken": ["help:write"]
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HelpBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/HelpOpened"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateHelp",
+        "summary": "Live updates of your open call (place, kind, in-game name, game server, vitals)",
+        "description": "Vitals and the game server change without a live notice. At most 70 updates per 10 minutes (429). Off (404 code not_enabled) unless the server sets DESKTOP_HELP=on.",
+        "security": [
+          {
+            "desktopToken": ["help:write"]
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HelpBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/HelpUpdated"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "cancelHelp",
+        "summary": "Cancel your open help call",
+        "description": "Closing wipes its in-game name, game server and vitals. Off (404 code not_enabled) unless the server sets DESKTOP_HELP=on.",
+        "security": [
+          {
+            "desktopToken": ["help:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/HelpCancelled"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/help/{id}/onit": {
+      "post": {
+        "operationId": "helpOnIt",
+        "summary": "Say you're on your way to someone's open help call",
+        "description": "Only for a call you can see (404 code gone otherwise, the same as a call that no longer exists); 400 for your own call; 409 code gone when it has closed. At most 20 per 10 minutes (429). Off (404 code not_enabled) unless the server sets DESKTOP_HELP=on.",
+        "security": [
+          {
+            "desktopToken": ["help:write"]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/HelpCall"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/jobs": {
+      "$ref": "desktop-tabs.json#/paths/~1desktop~1jobs"
+    },
+    "/desktop/loot": {
+      "$ref": "desktop-tabs.json#/paths/~1desktop~1loot"
+    },
+    "/desktop/loot/recent": {
+      "get": {
+        "operationId": "lootRecent",
+        "summary": "Recent loot rolls (Home panel)",
+        "security": [
+          {
+            "desktopToken": ["loot:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/LootRecent"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 30
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
+        ]
+      }
+    },
+    "/desktop/me": {
+      "get": {
+        "operationId": "me",
+        "summary": "Who the token is, and their tier per ASOP server",
+        "security": [
+          {
+            "desktopToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Me"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/party": {
+      "get": {
+        "operationId": "party",
+        "summary": "Your party and asks (invites to you, requests to the party you lead, notes sent once)",
+        "description": "Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "newParty",
+        "summary": "Make a new party, with you as leader (you leave the one you were in)",
+        "description": "Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyWrite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "private": {
+                    "type": "boolean",
+                    "description": "Join by request to the leader"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "partyPrivate",
+        "summary": "The leader makes the party private or open",
+        "description": "Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyWrite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["private"],
+                "properties": {
+                  "private": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/desktop/party/asks/{id}": {
+      "post": {
+        "operationId": "answerPartyAsk",
+        "summary": "Yes or no on an invite to you, or (the leader) on a request to join",
+        "description": "404 code gone when it has run out. Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyWrite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["yes"],
+                "properties": {
+                  "yes": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/desktop/party/beat": {
+      "put": {
+        "operationId": "partyBeat",
+        "summary": "The heartbeat while in a party (every beatMs); answers the state",
+        "description": "No answer for 45 s = gone; gone 15 min = out of the party. Sends no live notice. Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["away"],
+                "properties": {
+                  "away": {
+                    "type": "boolean"
+                  },
+                  "vitals": {
+                    "type": ["object", "null"],
+                    "description": "health, oxygen, fuel (0-100); left out or null = not shared",
+                    "properties": {
+                      "health": {
+                        "type": "number"
+                      },
+                      "oxygen": {
+                        "type": "number"
+                      },
+                      "fuel": {
+                        "type": "number"
+                      }
+                    }
+                  },
+                  "since": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The newest event id you have (eventsTop)"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/desktop/party/callouts": {
+      "post": {
+        "operationId": "partyCallout",
+        "summary": "A callout: the leader to everyone or a squad, a squad lead to their own squad",
+        "description": "what: form-on-me, move-out, hold, weapons-free, regroup, head-home. Shares the calls' limits. Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["what", "to"],
+                "properties": {
+                  "what": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string",
+                    "enum": ["all", "A", "B", "C", "D", "E", "F"]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyCall"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/party/calls": {
+      "post": {
+        "operationId": "partyCall",
+        "summary": "A crew call to your party, or an emote to the party or one member",
+        "description": "call: form-up, on-me, hold, quantum, weapons-free, pirates, toad-down, regroup, head-home, gg. emote: o7, gg, thanks, hand. One per 2 s, 30 per 10 min (429). Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["kind", "what"],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["call", "emote"]
+                  },
+                  "what": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": ["string", "null"],
+                    "description": "An emote to one member (their discordId)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyCall"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/party/end": {
+      "post": {
+        "operationId": "endParty",
+        "summary": "The leader ends the party for everyone",
+        "description": "Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyWrite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/party/invites": {
+      "post": {
+        "operationId": "partyInvite",
+        "summary": "Invite someone in a server where you are a viewer into your party",
+        "description": "404 code gone when they aren't in your servers. A private party: its leader only (403). Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyWrite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["discordId"],
+                "properties": {
+                  "discordId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/desktop/party/join": {
+      "post": {
+        "operationId": "joinParty",
+        "summary": "Join a party by its code (a private one: ask its leader)",
+        "description": "Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyWrite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["code"],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "ABC-DEF, any case, dash optional"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/desktop/party/leave": {
+      "post": {
+        "operationId": "leaveParty",
+        "summary": "Leave your party (or take back a request to join one)",
+        "description": "Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyWrite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/party/members/{discordId}": {
+      "patch": {
+        "operationId": "changePartyMember",
+        "summary": "The leader sets a member's squad, squad lead, or hands them the lead",
+        "description": "Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyWrite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "squad": {
+                    "type": "string",
+                    "enum": ["", "A", "B", "C", "D", "E", "F"]
+                  },
+                  "squadLead": {
+                    "type": "boolean"
+                  },
+                  "leader": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "discordId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "takeOutOfParty",
+        "summary": "The leader takes a member out (the party gets a new code)",
+        "description": "Off (404 code not_enabled) unless the server sets DESKTOP_PARTIES=on.",
+        "security": [
+          {
+            "desktopToken": ["party:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PartyWrite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "name": "discordId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/desktop/org-notices": {
+      "get": {
+        "operationId": "orgNotices",
+        "summary": "Org notices for the game's main menu and the org hangout (servers the reader can see)",
+        "security": [
+          {
+            "desktopToken": ["events:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/OrgNotices"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/presence": {
+      "get": {
+        "operationId": "presence",
+        "summary": "Who is in game (opt-in)",
+        "security": [
+          {
+            "desktopToken": ["presence:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Presence"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putPresence",
+        "summary": "Presence heartbeat",
+        "security": [
+          {
+            "desktopToken": ["presence:write"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PresenceWritten"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["inGame", "sharing"],
+                "properties": {
+                  "inGame": {
+                    "type": "boolean"
+                  },
+                  "sharing": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/desktop/roles": {
+      "get": {
+        "operationId": "roles",
+        "summary": "The person's Discord roles in each of their ASOP servers",
+        "security": [
+          {
+            "desktopToken": ["roles:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Roles"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/sign-out": {
+      "post": {
+        "operationId": "signOut",
+        "summary": "Sign this device out (the token stops working)",
+        "security": [
+          {
+            "desktopToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/trades": {
+      "$ref": "desktop-tabs.json#/paths/~1desktop~1trades"
+    },
+    "/desktop/web-link": {
+      "post": {
+        "operationId": "webLink",
+        "summary": "One-time code for a signed-in website link",
+        "security": [
+          {
+            "desktopToken": ["web:link"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/WebLink"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "description": "404 code not_enabled unless DESKTOP_WEB_LINK=on. The app opens /api/auth/desktop-link?code=… itself.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/desktop/errors": {
+      "post": {
+        "operationId": "reportError",
+        "summary": "Report an error from the app (only when the player turned error reports on; any signed-in token, no scope)",
+        "security": [
+          {
+            "desktopToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesktopErrorReport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted (stored in ASOP's error log, source desktop)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/models": {
+      "get": {
+        "operationId": "models",
+        "summary": "Toad Uplink's 3D models: every model with its size and hash (DESKTOP_MODELS=on)",
+        "security": [
+          {
+            "desktopToken": ["models:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ModelList"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/models/{kind}/{name}": {
+      "get": {
+        "operationId": "modelLink",
+        "summary": "A short-lived link to one model in the bucket (DESKTOP_MODELS=on). Which model is never logged.",
+        "security": [
+          {
+            "desktopToken": ["models:read"]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["ship", "parts", "pilot", "item", "rig", "gear"]
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]{1,100}$"
+            },
+            "description": "Lower-case letters, digits and _; 'pilot' for kind pilot"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ModelLink"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/models/uploads": {
+      "post": {
+        "operationId": "modelUploads",
+        "summary": "Upload links for model files (DESKTOP_MODELS=on; MODELS_UPLOADERS and platform admins only, else 403 not_uploader). Each link takes a PUT of exactly the size asked for.",
+        "security": [
+          {
+            "desktopToken": ["models:write"]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["files"],
+                "properties": {
+                  "files": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                      "type": "object",
+                      "required": ["kind", "name", "size"],
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": ["ship", "parts", "pilot", "item", "rig", "gear"]
+                        },
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9_]{1,100}$"
+                        },
+                        "size": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 16777216
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ModelUploads"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/models/list": {
+      "put": {
+        "operationId": "writeModelList",
+        "summary": "Replace the bucket's model list (DESKTOP_MODELS=on; MODELS_UPLOADERS and platform admins only). Bodies up to 1 MB.",
+        "security": [
+          {
+            "desktopToken": ["models:write"]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["list"],
+                "properties": {
+                  "list": {
+                    "$ref": "#/components/schemas/ModelList"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ModelListWritten"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "desktopToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "asopd_ token from the device-code sign-in. Scopes are listed per operation."
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Refused",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "Ok": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Ok"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorEnvelope": {
+        "$ref": "desktop-tabs.json#/components/schemas/ErrorEnvelope"
+      },
+      "Ok": {
+        "type": "object",
+        "required": ["success"],
+        "properties": {
+          "success": {
+            "const": true
+          }
+        }
+      },
+      "Scope": {
+        "type": "string",
+        "enum": [
+          "blueprints:read",
+          "blueprints:write",
+          "alerts:read",
+          "events:read",
+          "events:write",
+          "loot:read",
+          "presence:read",
+          "presence:write",
+          "market:read",
+          "jobs:read",
+          "jobs:write",
+          "loot:write",
+          "web:link",
+          "roles:read",
+          "help:read",
+          "help:write",
+          "party:read",
+          "party:write",
+          "models:read",
+          "models:write"
+        ]
+      },
+      "DeviceLinkStart": {
+        "type": "object",
+        "required": ["deviceCode", "userCode", "verifyUrl", "expiresIn", "interval"],
+        "properties": {
+          "deviceCode": {
+            "type": "string"
+          },
+          "userCode": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{4}-[A-Z0-9]{4}$"
+          },
+          "verifyUrl": {
+            "type": "string"
+          },
+          "expiresIn": {
+            "type": "integer"
+          },
+          "interval": {
+            "type": "integer"
+          }
+        },
+        "description": "DeviceLinkStartDto"
+      },
+      "DeviceToken": {
+        "type": "object",
+        "required": ["token", "deviceId", "scopes", "discordId", "username"],
+        "properties": {
+          "token": {
+            "type": "string",
+            "pattern": "^asopd_"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            }
+          },
+          "discordId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "Access": {
+        "type": "object",
+        "required": ["guildId", "name", "tag", "tier", "modules"],
+        "properties": {
+          "guildId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "string",
+            "enum": ["manager", "creator", "viewer", "member"]
+          },
+          "modules": {
+            "type": "object",
+            "required": ["events", "loot", "jobs", "market"],
+            "properties": {
+              "events": {
+                "type": "boolean"
+              },
+              "loot": {
+                "type": "boolean"
+              },
+              "jobs": {
+                "type": "boolean"
+              },
+              "market": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "description": "DesktopAccessDto"
+      },
+      "Me": {
+        "type": "object",
+        "required": ["discordId", "username", "deviceId", "scopes", "access", "serversUnavailable"],
+        "properties": {
+          "discordId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "deviceId": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            }
+          },
+          "access": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Access"
+            }
+          },
+          "serversUnavailable": {
+            "type": "boolean"
+          }
+        },
+        "description": "DesktopMeDto"
+      },
+      "Role": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "description": "DesktopRoleDto"
+      },
+      "ServerRoles": {
+        "type": "object",
+        "required": ["guildId", "roles"],
+        "properties": {
+          "guildId": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            }
+          }
+        },
+        "description": "DesktopServerRolesDto"
+      },
+      "Roles": {
+        "type": "object",
+        "required": ["serverNow", "servers", "serversUnavailable"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "servers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServerRoles"
+            }
+          },
+          "serversUnavailable": {
+            "type": "boolean"
+          }
+        },
+        "description": "DesktopRolesDto"
+      },
+      "WebLink": {
+        "type": "object",
+        "required": ["code", "path", "expiresAt"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^asopw_"
+          },
+          "path": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "description": "DesktopWebLinkDto"
+      },
+      "AppFeed": {
+        "description": "Not wrapped in success/data. The signed manifest of the newest published release, or release: null.",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["manifest", "signature", "keyId"],
+            "properties": {
+              "manifest": {
+                "type": "string"
+              },
+              "signature": {
+                "type": "string"
+              },
+              "keyId": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["release"],
+            "properties": {
+              "release": {
+                "type": "null"
+              }
+            }
+          }
+        ]
+      },
+      "BlueprintChangeIn": {
+        "type": "object",
+        "required": ["name", "owned", "changedAt", "source", "channel"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "owned": {
+            "type": "boolean"
+          },
+          "changedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string",
+            "enum": ["MANUAL", "LOG", "IMPORT"]
+          },
+          "channel": {
+            "type": "string",
+            "enum": ["LIVE", "HOTFIX"]
+          },
+          "gameBuild": {
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "BlueprintSyncResult": {
+        "type": "object",
+        "required": ["batchId", "applied", "stale", "unresolved", "rejected"],
+        "properties": {
+          "batchId": {
+            "type": "string"
+          },
+          "applied": {
+            "type": "integer"
+          },
+          "stale": {
+            "type": "integer"
+          },
+          "unresolved": {
+            "type": "integer"
+          },
+          "rejected": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["index", "error"],
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "error": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "OwnedBlueprint": {
+        "type": "object",
+        "required": ["name", "nameKey", "blueprintUuid", "owned", "changedAt", "source", "channel"],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "nameKey": {
+            "type": "string"
+          },
+          "blueprintUuid": {
+            "type": ["string", "null"]
+          },
+          "owned": {
+            "type": "boolean"
+          },
+          "changedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          }
+        }
+      },
+      "BlueprintGuild": {
+        "type": "object",
+        "required": ["guildId", "name", "canViewBlueprints", "sharing"],
+        "properties": {
+          "guildId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "canViewBlueprints": {
+            "type": "boolean"
+          },
+          "sharing": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BlueprintOwners": {
+        "type": "object",
+        "required": ["name", "owners", "selfReported"],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "selfReported": {
+            "const": true
+          },
+          "owners": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["discordId", "name", "since"],
+              "properties": {
+                "discordId": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "since": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Alert": {
+        "type": "object",
+        "required": ["id", "kind", "title", "body", "guildId", "at", "expiresAt", "url"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["event.starting", "trade.request", "loot.open"]
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "guildId": {
+            "type": ["string", "null"]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "url": {
+            "type": ["string", "null"]
+          }
+        },
+        "description": "OverlayAlertDto"
+      },
+      "LootRoll": {
+        "type": "object",
+        "required": [
+          "id",
+          "guildId",
+          "guildTag",
+          "sessionId",
+          "eventName",
+          "itemName",
+          "quantity",
+          "method",
+          "winner",
+          "rollValue",
+          "dkpSpent",
+          "assignedAt",
+          "delivered",
+          "mine"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "guildId": {
+            "type": "string"
+          },
+          "guildTag": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "eventName": {
+            "type": ["string", "null"]
+          },
+          "itemName": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "method": {
+            "type": "string"
+          },
+          "winner": {
+            "type": "object",
+            "required": ["discordId", "username"],
+            "properties": {
+              "discordId": {
+                "type": "string"
+              },
+              "username": {
+                "type": "string"
+              }
+            }
+          },
+          "rollValue": {
+            "type": ["number", "null"]
+          },
+          "dkpSpent": {
+            "type": ["number", "null"]
+          },
+          "assignedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delivered": {
+            "type": ["boolean", "null"]
+          },
+          "mine": {
+            "type": "boolean"
+          }
+        },
+        "description": "DesktopLootRollDto"
+      },
+      "LootRecent": {
+        "type": "object",
+        "required": ["serverNow", "hiddenGuilds", "serversUnavailable", "rolls"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "hiddenGuilds": {
+            "type": "integer"
+          },
+          "serversUnavailable": {
+            "type": "boolean"
+          },
+          "rolls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LootRoll"
+            }
+          }
+        },
+        "description": "DesktopLootRecentDto"
+      },
+      "PresencePlayer": {
+        "type": "object",
+        "required": ["discordId", "username", "rsiHandle", "guildTags", "since", "lastSeen"],
+        "properties": {
+          "discordId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "rsiHandle": {
+            "type": ["string", "null"]
+          },
+          "guildTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "since": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "lastSeen": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PresenceMe": {
+        "type": "object",
+        "required": ["sharing", "inGame"],
+        "properties": {
+          "sharing": {
+            "type": "boolean"
+          },
+          "inGame": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Presence": {
+        "type": "object",
+        "required": ["serverNow", "hiddenGuilds", "serversUnavailable", "me", "players"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "hiddenGuilds": {
+            "type": "integer"
+          },
+          "serversUnavailable": {
+            "type": "boolean"
+          },
+          "me": {
+            "$ref": "#/components/schemas/PresenceMe"
+          },
+          "players": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PresencePlayer"
+            }
+          }
+        },
+        "description": "DesktopPresenceDto"
+      },
+      "PresenceWritten": {
+        "type": "object",
+        "required": ["serverNow", "me", "written"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "me": {
+            "$ref": "#/components/schemas/PresenceMe"
+          },
+          "written": {
+            "type": "boolean"
+          }
+        }
+      },
+      "WebsiteEvent": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "description": "The website's own EventDto (routes/events.ts), after the change. The app reads the list again instead of this."
+      },
+      "DesktopErrorReport": {
+        "type": "object",
+        "required": ["message"],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Up to 2000 characters kept"
+          },
+          "stack": {
+            "type": ["string", "null"],
+            "description": "A Python traceback; up to 8000 characters kept"
+          },
+          "kind": {
+            "type": ["string", "null"],
+            "description": "crash | error | warning (warning is stored as a warning)"
+          },
+          "ref": {
+            "type": ["string", "null"],
+            "description": "ASOP's X-Request-Id when the error came from one of its answers"
+          },
+          "version": {
+            "type": ["string", "null"],
+            "description": "The app's version"
+          }
+        }
+      },
+      "HelpVitals": {
+        "type": ["object", "null"],
+        "description": "Whole per cent 0-100; open calls only",
+        "properties": {
+          "health": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "oxygen": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "fuel": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "HelpOnIt": {
+        "type": "object",
+        "required": ["discordId", "username", "at"],
+        "properties": {
+          "discordId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "HelpCall": {
+        "type": "object",
+        "description": "DesktopHelpCallDto",
+        "required": [
+          "id",
+          "discordId",
+          "username",
+          "kind",
+          "system",
+          "place",
+          "ship",
+          "seenAt",
+          "handle",
+          "shard",
+          "vitals",
+          "vitalsAt",
+          "openedAt",
+          "expiresAt",
+          "closedAt",
+          "closedWhy",
+          "onIt",
+          "mine",
+          "imOnIt",
+          "guildTags"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "discordId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["", "medic", "backup", "fuel", "mining"],
+            "description": "'' = a plain call"
+          },
+          "system": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string"
+          },
+          "ship": {
+            "type": "string"
+          },
+          "seenAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "handle": {
+            "type": ["string", "null"],
+            "description": "The caller's in-game name; open calls only"
+          },
+          "shard": {
+            "type": ["string", "null"],
+            "description": "The game server the caller is on; open calls only"
+          },
+          "vitals": {
+            "$ref": "#/components/schemas/HelpVitals"
+          },
+          "vitalsAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "openedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "closedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "closedWhy": {
+            "type": ["string", "null"],
+            "enum": ["cancelled", "timeout", null]
+          },
+          "onIt": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HelpOnIt"
+            }
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "imOnIt": {
+            "type": "boolean"
+          },
+          "guildTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The reader's servers the caller is in"
+          }
+        }
+      },
+      "Help": {
+        "type": "object",
+        "description": "DesktopHelpDto",
+        "required": ["serverNow", "mine", "calls", "hiddenGuilds", "serversUnavailable"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "mine": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HelpCall"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "calls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HelpCall"
+            }
+          },
+          "hiddenGuilds": {
+            "type": "integer"
+          },
+          "serversUnavailable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "HelpOpened": {
+        "type": "object",
+        "description": "DesktopHelpOpenDto",
+        "required": ["serverNow", "again", "call"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "again": {
+            "type": "boolean",
+            "description": "The person already had an open call; it was updated"
+          },
+          "call": {
+            "$ref": "#/components/schemas/HelpCall"
+          }
+        }
+      },
+      "HelpUpdated": {
+        "type": "object",
+        "required": ["serverNow", "call"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "call": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HelpCall"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null when the person has no open call"
+          }
+        }
+      },
+      "HelpCancelled": {
+        "type": "object",
+        "required": ["cancelled"],
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "HelpBody": {
+        "type": "object",
+        "description": "Every field optional; a field left out is left as it is. Bad values are dropped, never refused.",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["", "medic", "backup", "fuel", "mining"]
+          },
+          "system": {
+            "type": "string",
+            "description": "Stanton, Pyro, Nyx, Castra, Magnus or Terra"
+          },
+          "place": {
+            "type": "string",
+            "maxLength": 60
+          },
+          "ship": {
+            "type": "string",
+            "maxLength": 60
+          },
+          "seenMinutes": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "handle": {
+            "type": ["string", "null"],
+            "description": "In-game name, letters digits _ - (2-60); null or '' = don't show it"
+          },
+          "shard": {
+            "type": ["string", "null"],
+            "description": "Game server id from the game log; never an address"
+          },
+          "vitals": {
+            "type": ["object", "null"],
+            "properties": {
+              "health": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "oxygen": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "fuel": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              }
+            }
+          }
+        }
+      },
+      "PartyVitals": {
+        "type": ["object", "null"],
+        "description": "Whole per cent 0-100; only while online or away",
+        "properties": {
+          "health": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "oxygen": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "fuel": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "PartyMember": {
+        "type": "object",
+        "required": [
+          "discordId",
+          "username",
+          "squad",
+          "squadLead",
+          "leader",
+          "you",
+          "state",
+          "goneMinutes",
+          "vitals",
+          "vitalsAt",
+          "help"
+        ],
+        "properties": {
+          "discordId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "squad": {
+            "type": "string",
+            "enum": ["", "A", "B", "C", "D", "E", "F"]
+          },
+          "squadLead": {
+            "type": "boolean"
+          },
+          "leader": {
+            "type": "boolean"
+          },
+          "you": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string",
+            "enum": ["online", "away", "gone"]
+          },
+          "goneMinutes": {
+            "type": ["integer", "null"]
+          },
+          "vitals": {
+            "$ref": "#/components/schemas/PartyVitals"
+          },
+          "vitalsAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "help": {
+            "type": "boolean",
+            "description": "They have an open help call"
+          }
+        }
+      },
+      "PartyView": {
+        "type": "object",
+        "required": ["code", "private", "youLead", "leaderId", "leadSquad", "max", "squads", "members"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{3}-[A-Z0-9]{3}$"
+          },
+          "private": {
+            "type": "boolean"
+          },
+          "youLead": {
+            "type": "boolean"
+          },
+          "leaderId": {
+            "type": "string"
+          },
+          "leadSquad": {
+            "type": "string",
+            "enum": ["", "A", "B", "C", "D", "E", "F"]
+          },
+          "max": {
+            "type": "integer"
+          },
+          "squads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartyMember"
+            }
+          }
+        }
+      },
+      "PartyAsk": {
+        "type": "object",
+        "required": ["id", "kind", "fromId", "fromName", "at", "expiresAt"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["invite", "request", "yes", "no", "out", "ended"],
+            "description": "invite and request are answered with POST /desktop/party/asks/{id}; the rest are notes, sent once"
+          },
+          "fromId": {
+            "type": "string"
+          },
+          "fromName": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PartyState": {
+        "type": "object",
+        "description": "DesktopPartyDto",
+        "required": ["serverNow", "party", "asks", "beatMs", "events", "eventsTop"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "party": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PartyView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartyAsk"
+            }
+          },
+          "beatMs": {
+            "type": "integer",
+            "description": "Heartbeat interval while in a party"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartyEvent"
+            },
+            "description": "Calls, emotes and callouts that reach you, newer than the since you sent (none without since), last 2 minutes"
+          },
+          "eventsTop": {
+            "type": "integer",
+            "description": "Newest event id in your party (0 = none): send it as since next time"
+          }
+        }
+      },
+      "PartyWrite": {
+        "type": "object",
+        "description": "DesktopPartyWriteDto",
+        "required": ["done", "state"],
+        "properties": {
+          "done": {
+            "type": "string",
+            "enum": [
+              "new",
+              "joined",
+              "asked",
+              "already",
+              "left",
+              "unasked",
+              "none",
+              "ended",
+              "private",
+              "open",
+              "changed",
+              "out",
+              "invited",
+              "no",
+              "let-in"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/PartyState"
+          }
+        }
+      },
+      "PartyEvent": {
+        "type": "object",
+        "required": ["id", "kind", "what", "fromId", "fromName", "you", "toId", "toYou", "toSquad", "at"],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["call", "emote", "callout"]
+          },
+          "what": {
+            "type": "string"
+          },
+          "fromId": {
+            "type": "string"
+          },
+          "fromName": {
+            "type": "string"
+          },
+          "you": {
+            "type": "boolean"
+          },
+          "toId": {
+            "type": ["string", "null"]
+          },
+          "toYou": {
+            "type": "boolean"
+          },
+          "toSquad": {
+            "type": ["string", "null"]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PartyCall": {
+        "type": "object",
+        "required": ["id", "heard"],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "heard": {
+            "type": "integer",
+            "description": "Members it reaches who are online now"
+          }
+        }
+      },
+      "OrgNotice": {
+        "type": "object",
+        "required": ["guildId", "tag", "name", "notice", "noticeUntil", "hangout"],
+        "properties": {
+          "guildId": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string",
+            "description": "The server's ally tag, else its name"
+          },
+          "name": {
+            "type": "string"
+          },
+          "notice": {
+            "type": ["string", "null"],
+            "maxLength": 90
+          },
+          "noticeUntil": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "hangout": {
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "OrgNotices": {
+        "type": "object",
+        "required": ["serverNow", "servers", "serversUnavailable"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "servers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrgNotice"
+            }
+          },
+          "serversUnavailable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ModelList": {
+        "type": "object",
+        "required": ["serverNow", "models"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "models": {
+            "type": "object",
+            "required": ["v", "ships", "parts", "pilot", "items", "rig", "gear"],
+            "properties": {
+              "v": {
+                "const": 1
+              },
+              "ships": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^\\d{1,9}-[0-9a-f]{16}$"
+                },
+                "description": "name -> \"size-<first 16 hex of SHA-256>\""
+              },
+              "parts": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^\\d{1,9}-[0-9a-f]{16}$"
+                },
+                "description": "name -> \"size-<first 16 hex of SHA-256>\""
+              },
+              "pilot": {
+                "type": "string",
+                "description": "size-hash, or '' when there is none"
+              },
+              "items": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^\\d{1,9}-[0-9a-f]{16}$"
+                },
+                "description": "name -> \"size-<first 16 hex of SHA-256>\""
+              },
+              "rig": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^\\d{1,9}-[0-9a-f]{16}$"
+                },
+                "description": "name -> \"size-<first 16 hex of SHA-256>\""
+              },
+              "gear": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^\\d{1,9}-[0-9a-f]{16}$"
+                },
+                "description": "name -> \"size-<first 16 hex of SHA-256>\""
+              }
+            }
+          }
+        }
+      },
+      "ModelLink": {
+        "type": "object",
+        "required": ["serverNow", "url", "expiresAt"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Works until expiresAt; GET only"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ModelUploads": {
+        "type": "object",
+        "required": ["serverNow", "expiresAt", "uploads"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "uploads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["kind", "name", "url"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": ["ship", "parts", "pilot", "item", "rig", "gear"]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string",
+                  "format": "uri",
+                  "description": "PUT only, with Content-Length equal to the size asked for"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ModelListWritten": {
+        "type": "object",
+        "required": ["serverNow", "counts"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "counts": {
+            "type": "object",
+            "required": ["ships", "parts", "pilot", "items", "rig", "gear"],
+            "properties": {
+              "ships": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "parts": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "pilot": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "rig": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "gear": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

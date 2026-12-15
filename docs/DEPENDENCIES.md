@@ -1,0 +1,54 @@
+# Direct dependencies and why
+
+Every direct dependency, pinned with `=` in its `Cargo.toml`. A new one needs the
+maintainer's OK (docs/RULES.md). Sizes are for the Windows release exe
+(`opt-level = "s"`, LTO, stripped), measured by the Windows workflow.
+
+## Phase 0 (approved 2026-12-15)
+
+tauri, tauri-build, tauri-plugin-single-instance, serde, serde_json, url
+(+ `@tauri-apps/api`, vite, typescript on the UI side).
+
+## Phase 1a: ASOP sign-in, API client, alert stream (`crates/core`)
+
+| Crate | Version | Why | Alternatives considered |
+|---|---|---|---|
+| `ureq` | =3.6.0, `default-features = false`, features `rustls-no-provider`, `platform-verifier` | The ONE HTTPS client. Blocking, so no async runtime in core; small; HTTP/1.1 parsing from its own `ureq-proto`. `Agent::shutdown()` interrupts a blocked read, which is how sign-out stops the alert stream at once. Default features (aws-lc-rs, webpki-roots, gzip) are off. | `reqwest` (pulls hyper, tokio, h2: far bigger; async). `hyper` directly (async, much more code). Tauri's `tauri-plugin-http` (reqwest underneath, and exposes HTTP to the web view). Hand-written HTTP/1.1 over rustls (more security-sensitive code to own). |
+| `rustls` | =0.23.49, `default-features = false`, features `ring`, `std`, `tls12` | TLS (required by ureq's rustls mode). No native-tls/OpenSSL/SChannel wrapper. | native-tls (SChannel; brings `schannel`, different behaviour per Windows version; task says no native-tls). |
+| `windows-sys` | =0.61.2 (Windows only), features `Win32_Foundation`, `Win32_Security_Credentials` | `CredWriteW` / `CredReadW` / `CredDeleteW` / `CredFree` for the token. Already in the tree through Tauri (same version); this adds only two binding modules. | `keyring` crate (more deps, more backends than needed); `windows` crate (heavier). |
+
+Transitive crates new to the Windows graph: `ring` 0.17.14 (crypto; Apache-2.0
+AND ISC), `rustls-webpki` 0.103.17 (ISC), `untrusted` 0.9.0 (ISC),
+`rustls-pki-types`, `rustls-platform-verifier` 0.7.1 (checks server
+certificates with Windows' own `CertGetCertificateChain`, so the Windows root
+store and revocation apply), `ureq-proto`, `httparse`, `utf8-zero`, `subtle`,
+`zeroize`, `getrandom` 0.2 (ring). `http`, `base64`, `log`, `percent-encoding`
+were already in the tree.
+
+### Choices and trade-offs
+
+- **Crypto provider `ring`, not `aws-lc-rs`.** aws-lc-rs builds a large C library
+  (cmake/NASM on Windows) and adds the OpenSSL licence; ring is smaller and builds
+  with the MSVC compiler alone. rustls 0.23.48 marks `ring::default_provider()`
+  `#[deprecated]` with the note "no support for post-quantum algorithms": ring has
+  no X25519MLKEM768 hybrid key exchange. Classical X25519 / ECDHE with TLS 1.3 and
+  1.2 stays fully supported. The call site carries `#[allow(deprecated)]` and a
+  comment. Switching to aws-lc-rs later is a one-line provider change.
+- **Root certificates from Windows (`platform-verifier`), not `webpki-roots`.**
+  Uses the machine's trust store and revocation checks; no bundled CA list to go
+  stale; webpki-roots would also need the CDLA-Permissive-2.0 licence.
+- **No gzip, no cookies, no proxy from the environment** (`ureq` config
+  `proxy(None)`), no redirects followed, no idle pooled connections.
+
+### `deny.toml` change
+
+ISC is not on the general allow-list. It is added only as per-crate exceptions
+for `ring`, `rustls-webpki` and `untrusted` (any rustls build needs them). ISC is
+OSI-approved and permissive (MIT-equivalent wording). Nothing else was loosened.
+
+### `unsafe`
+
+`crates/core/src/lib.rs` changed `#![forbid(unsafe_code)]` to
+`#![deny(unsafe_code)]`: `forbid` cannot be lifted for one module. The only
+`#[allow(unsafe_code)]` is `auth::credman` (Windows only): the four
+Credential Manager calls, each with a `SAFETY:` comment.

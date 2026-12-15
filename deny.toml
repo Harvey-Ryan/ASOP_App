@@ -38,6 +38,12 @@ exceptions = [
     { crate = "dtoa-short", allow = ["MPL-2.0"] },
     # Linked into the app: tauri -> dirs -> dirs-sys -> option-ext.
     { crate = "option-ext", allow = ["MPL-2.0"] },
+    # ISC (permissive, OSI approved, MIT-like) is not on the general list; it is
+    # allowed only for the rustls TLS stack, which cannot be built without it.
+    # Linked into the app: asop-core -> rustls -> ring / rustls-webpki / untrusted.
+    { crate = "ring", allow = ["ISC"] },
+    { crate = "rustls-webpki", allow = ["ISC"] },
+    { crate = "untrusted", allow = ["ISC"] },
 ]
 
 [licenses.private]

@@ -2,8 +2,8 @@ name: Windows
 on:
   pull_request:
   push:
-    # main, plus phase0/* spike branches so they get proof before a PR exists.
-    branches: [main, "phase0/**"]
+    # main, plus phase branches (phase0/..., phase1/...) so they get proof before a PR exists.
+    branches: [main, "phase*/**"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -77,6 +77,13 @@ jobs:
       - name: Release build (no installer bundle)
         run: cargo build --release --locked -p asop-player
 
+      - name: Release exe size
+        shell: pwsh
+        run: |
+          $f = Get-Item target/release/asop-player.exe
+          "asop-player.exe: $($f.Length) bytes ($([math]::Round($f.Length / 1MB, 2)) MB)"
+          "SHA-256: $((Get-FileHash $f -Algorithm SHA256).Hash)"
+
       - name: Measure footprint
         shell: pwsh
         run: ./.github/scripts/measure_footprint.ps1 -Exe target/release/asop-player.exe -Budget budget.json -Report footprint-report.json
@@ -88,3 +95,11 @@ jobs:
           name: footprint-report
           path: footprint-report.json
           if-no-files-found: warn
+
+      - name: Upload release exe (for the maintainer's manual check)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asop-player-exe
+          path: target/release/asop-player.exe
+          if-no-files-found: error
+          retention-days: 14
