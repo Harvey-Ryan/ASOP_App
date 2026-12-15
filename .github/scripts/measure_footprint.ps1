@@ -9,7 +9,9 @@
 
   Phases:
     1. idle       Start the exe with no arguments. Wait 15 s. Assert no
-                  user-visible top-level window in the tree. Sample every 1 s
+                  user-visible top-level window in the tree (visible, not
+                  DWM-cloaked, non-zero size, and if layered, actually drawn;
+                  every top-level window is listed in the log either way). Sample every 1 s
                   for budget.measure_seconds (60 s): private working set
                   (sum over tree) and CPU time (sum over tree).
     2. open       Start the exe again with --open-window. Single instance:
@@ -84,10 +86,11 @@ public static class Fp {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int cb);
+  [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte alpha, out uint flags);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
 
   public class Proc { public uint Pid; public uint Parent; public string Name; public uint Threads; }
-  public class Win { public long Hwnd; public uint Pid; public string Class; public string Title; public bool Visible; public bool Cloaked; public int Width; public int Height; public int ExStyle; public bool UserVisible; }
+  public class Win { public long Hwnd; public uint Pid; public string Class; public string Title; public bool Visible; public bool Cloaked; public int Width; public int Height; public string ExStyle; public bool Layered; public bool LayeredDrawn; public bool UserVisible; }
 
   public static List<Proc> All() {
     var list = new List<Proc>();
@@ -138,9 +141,19 @@ public static class Fp {
       var t = new StringBuilder(256); GetWindowTextW(h, t, 256);
       var c = new StringBuilder(256); GetClassNameW(h, c, 256);
       var w = new Win { Hwnd = h.ToInt64(), Pid = pid, Class = c.ToString(), Title = t.ToString(), Visible = IsWindowVisible(h),
-                        Cloaked = cloaked != 0, Width = r.R - r.L, Height = r.B - r.T, ExStyle = GetWindowLongW(h, -20) };
-      // What a user could see: shown, not cloaked by DWM, and with an area.
-      w.UserVisible = w.Visible && !w.Cloaked && w.Width > 0 && w.Height > 0;
+                        Cloaked = cloaked != 0, Width = r.R - r.L, Height = r.B - r.T };
+      int ex = GetWindowLongW(h, -20); // GWL_EXSTYLE
+      w.ExStyle = "0x" + ex.ToString("X8");
+      w.Layered = (ex & 0x00080000) != 0; // WS_EX_LAYERED
+      // A layered window is only drawn once it has layered attributes (or an
+      // UpdateLayeredWindow bitmap, which this check cannot see). Message-only
+      // helper windows (tao event loop, tray, single-instance) are layered,
+      // never given attributes, and so never drawn.
+      uint key = 0, flags = 0; byte alpha = 0;
+      bool attrs = w.Layered && GetLayeredWindowAttributes(h, out key, out alpha, out flags);
+      w.LayeredDrawn = !w.Layered || (attrs && !(((flags & 2) != 0) && alpha == 0));
+      // What a user could see: shown, drawn, not cloaked by DWM, and with an area.
+      w.UserVisible = w.Visible && w.LayeredDrawn && !w.Cloaked && w.Width > 0 && w.Height > 0;
       res.Add(w);
       return true;
     }, IntPtr.Zero);
@@ -171,10 +184,13 @@ function TreeInfo([uint32]$root) {
   }
 }
 
-function UserWindows([uint32]$root) {
+function UserWindows([uint32]$root, [string]$label) {
   $pids = [System.Collections.Generic.HashSet[uint32]]::new()
   foreach ($p in [Fp]::Tree($root)) { [void]$pids.Add($p.Pid) }
-  [Fp]::Windows($pids)
+  $w = [Fp]::Windows($pids)
+  Write-Host "Top-level windows of the tree ($label):"
+  $w | Format-Table Pid, Class, Title, Visible, Cloaked, Width, Height, ExStyle, Layered, LayeredDrawn, UserVisible -AutoSize | Out-String -Width 220 | Write-Host
+  $w
 }
 
 function Measure-Tree([uint32]$root, [int]$secs, [string]$label) {
@@ -236,14 +252,14 @@ try {
   # ---- Phase 1: idle in tray --------------------------------------------
   Start-Sleep -Seconds 15
   if ($app.HasExited) { throw "app exited early with code $($app.ExitCode)" }
-  $wins = @(UserWindows $root)
+  $wins = @(UserWindows $root 'idle')
   $visible = @($wins | Where-Object { $_.UserVisible })
   Check 'idle: no visible window' ($visible.Count -eq 0) "$($visible.Count) user-visible of $($wins.Count) top-level windows"
   $idleTree = TreeInfo $root
   Check 'idle: no WebView2 process' ($idleTree.webview2 -eq 0) "$($idleTree.webview2) msedgewebview2.exe in tree"
   $idle = Measure-Tree $root $seconds 'idle'
   $idle.tree = $idleTree
-  $idle.windows = @($wins | Select-Object Class, Title, Visible, Cloaked, Width, Height, UserVisible)
+  $idle.windows = @($wins | Select-Object Class, Title, Visible, Cloaked, Width, Height, ExStyle, Layered, LayeredDrawn, UserVisible)
   # Cross-check our private working set against the WMI perf counter for the root.
   $wmi = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$root"
   $ours = [Fp]::Sample($root)[0]
@@ -259,7 +275,7 @@ try {
   $instances = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($exePath)) -ErrorAction SilentlyContinue)
   Check 'single instance: one app process' ($instances.Count -eq 1) "$($instances.Count) running"
   Start-Sleep -Seconds 10
-  $wins = @(UserWindows $root)
+  $wins = @(UserWindows $root 'open')
   $main = @($wins | Where-Object { $_.UserVisible -and $_.Title -eq 'ASOP Player' })
   $openTree = TreeInfo $root
   $openSample = Measure-Tree $root 3 'open'
@@ -274,7 +290,7 @@ try {
   Start-Sleep -Seconds 15
   if ($app.HasExited) { throw "app exited when its window closed (code $($app.ExitCode)); it must stay in the tray" }
   Check 'close: app still running in tray' (-not $app.HasExited) "pid $root alive"
-  $wins = @(UserWindows $root)
+  $wins = @(UserWindows $root 'after close')
   $visible = @($wins | Where-Object { $_.UserVisible })
   Check 'close: no visible window' ($visible.Count -eq 0) "$($visible.Count) user-visible"
   $closeTree = TreeInfo $root
@@ -294,8 +310,10 @@ finally {
 
 $result.checks = $checks
 $result.pass = -not ($checks | Where-Object { -not $_.ok })
-$result | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 $Report
+$json = $result | ConvertTo-Json -Depth 8
+$json | Set-Content -Encoding utf8 $Report
 Write-Host "Report written to $Report"
+Write-Host $json
 
 if ($env:GITHUB_STEP_SUMMARY) {
   $r = $result
