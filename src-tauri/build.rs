@@ -9,7 +9,15 @@ use std::path::Path;
 
 /// IPC commands the UI may be granted. Each gets `allow-<name>` / `deny-<name>`
 /// permissions; a window can call only what its capability lists.
-const COMMANDS: &[&str] = &["get_theme", "set_theme", "auth_status", "sign_in_start", "sign_out"];
+const COMMANDS: &[&str] = &[
+    "get_theme",
+    "set_theme",
+    "auth_status",
+    "sign_in_start",
+    "sign_out",
+    "get_presence_settings",
+    "set_show_as_offline",
+];
 
 fn main() {
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");

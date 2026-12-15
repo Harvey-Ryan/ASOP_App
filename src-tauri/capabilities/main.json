@@ -1,7 +1,7 @@
 {
   "identifier": "main",
-  "description": "Main window: read and set the UI theme; ASOP sign-in status, start and sign-out. No core plugins, no shell, fs or http.",
+  "description": "Main window: read and set the UI theme; ASOP sign-in status, start and sign-out; presence settings (read, show as offline). No core plugins, no shell, fs or http.",
   "local": true,
   "windows": ["main"],
-  "permissions": ["allow-get-theme", "allow-set-theme", "allow-auth-status", "allow-sign-in-start", "allow-sign-out"]
+  "permissions": ["allow-get-theme", "allow-set-theme", "allow-auth-status", "allow-sign-in-start", "allow-sign-out", "allow-get-presence-settings", "allow-set-show-as-offline"]
 }

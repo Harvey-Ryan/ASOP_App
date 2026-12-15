@@ -27,6 +27,25 @@
                   the app is still running. Sampling starts no earlier than
                   15 s after WM_CLOSE (as before), then runs for 60 s and is
                   held to the same budget as idle.
+    3. game       A fake Star Citizen install is set up BEFORE the app starts
+                  (<temp>\asop-fake-sc\StarCitizen\LIVE, named in the app's
+                  settings.json as the manual game folder), so phases 1-2
+                  run with the game watcher armed (one thread, one
+                  directory watch). Then:
+       start      Windows' ping.exe, copied as LIVE\Bin64\StarCitizen.exe,
+                  is started, and LIVE\Game.log created (what the real game
+                  does). WAIT (timeout 20 s) until the app has threads named
+                  asop-gamelog and asop-presence (thread names via
+                  GetThreadDescription; Rust sets them).
+       in game    A separate PowerShell job appends synthetic Game.log lines
+                  (no real log data) for the whole window, 10 lines every
+                  200 ms (50 lines/s) through one open handle, like the game.
+                  Sample 60 s: CPU <= -GameCpuMax % of one core, private WS
+                  and private bytes <= -GameMbMax MB.
+       exit       The fake game is killed. WAIT (timeout 20 s) until no
+                  asop-gamelog / asop-presence thread is left and
+                  asop-game-watch is still there. Then sample 60 s, held to
+                  the idle budget.
 
   Metrics (each summed over the tree, sampled every 1 s):
     private working set  PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize
@@ -48,12 +67,16 @@
 .PARAMETER Budget  Path to budget.json.
 .PARAMETER Report  Path of the JSON report to write.
 .PARAMETER Cycles  Number of open/close cycles (default 5).
+.PARAMETER GameCpuMax  CPU % of one core allowed in the fake game (default 1).
+.PARAMETER GameMbMax   Private WS / private bytes allowed in the fake game (default 30 MB).
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Exe,
   [string]$Budget = 'budget.json',
   [string]$Report = 'footprint-report.json',
-  [int]$Cycles = 5
+  [int]$Cycles = 5,
+  [double]$GameCpuMax = 1.0,
+  [double]$GameMbMax = 30
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,6 +122,35 @@ public static class Fp {
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int cb);
   [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte alpha, out uint flags);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)]
+  struct THREADENTRY32 { public uint dwSize; public uint cntUsage; public uint th32ThreadID; public uint th32OwnerProcessID; public int tpBasePri; public int tpDeltaPri; public uint dwFlags; }
+  [DllImport("kernel32.dll")] static extern bool Thread32First(IntPtr s, ref THREADENTRY32 e);
+  [DllImport("kernel32.dll")] static extern bool Thread32Next(IntPtr s, ref THREADENTRY32 e);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenThread(uint a, bool i, uint tid);
+  [DllImport("kernel32.dll")] static extern int GetThreadDescription(IntPtr h, out IntPtr desc);
+  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
+
+  // Names (descriptions) of the threads of one process; "" for unnamed.
+  public static List<string> ThreadNames(uint pid) {
+    var names = new List<string>();
+    IntPtr s = CreateToolhelp32Snapshot(4, 0); // TH32CS_SNAPTHREAD
+    var e = new THREADENTRY32(); e.dwSize = (uint)Marshal.SizeOf(typeof(THREADENTRY32));
+    if (Thread32First(s, ref e)) {
+      do {
+        if (e.th32OwnerProcessID != pid) continue;
+        string name = "";
+        IntPtr h = OpenThread(0x0800, false, e.th32ThreadID); // THREAD_QUERY_LIMITED_INFORMATION
+        if (h != IntPtr.Zero) {
+          IntPtr d;
+          if (GetThreadDescription(h, out d) >= 0 && d != IntPtr.Zero) { name = Marshal.PtrToStringUni(d); LocalFree(d); }
+          CloseHandle(h);
+        }
+        names.Add(name);
+      } while (Thread32Next(s, ref e));
+    }
+    CloseHandle(s);
+    return names;
+  }
 
   public class Proc { public uint Pid; public uint Parent; public string Name; public uint Threads; }
   public class Win { public long Hwnd; public uint Pid; public string Class; public string Title; public bool Visible; public bool Cloaked; public int Width; public int Height; public string ExStyle; public bool Layered; public bool LayeredDrawn; public bool UserVisible; }
@@ -267,6 +319,26 @@ $result = [ordered]@{
   runner = [ordered]@{ os = [System.Environment]::OSVersion.VersionString; cpus = [System.Environment]::ProcessorCount }
 }
 
+# ---- Fake game install, named in the app's settings before it starts ------
+$fakeRoot = Join-Path ([IO.Path]::GetTempPath()) 'asop-fake-sc\StarCitizen'
+Remove-Item -Recurse -Force (Split-Path $fakeRoot) -ErrorAction SilentlyContinue
+$fakeLive = Join-Path $fakeRoot 'LIVE'
+$fakeBin = Join-Path $fakeLive 'Bin64'
+New-Item -ItemType Directory -Force $fakeBin | Out-Null
+$fakeExe = Join-Path $fakeBin 'StarCitizen.exe'
+Copy-Item (Join-Path $env:SystemRoot 'System32\PING.EXE') $fakeExe
+$fakeLog = Join-Path $fakeLive 'Game.log'
+$settingsDir = Join-Path $env:APPDATA 'com.asop.player'
+New-Item -ItemType Directory -Force $settingsDir | Out-Null
+[ordered]@{ schema_version = 1; theme = 'toad'; game_path = $fakeRoot; show_as_offline = $false } | ConvertTo-Json |
+  Set-Content -Encoding utf8 (Join-Path $settingsDir 'settings.json')
+Write-Host "Fake game folder: $fakeRoot (manual game path in settings.json)"
+$game = $null
+$writer = $null
+$gameThreadNames = @('asop-gamelog', 'asop-presence')
+
+function Names([uint32]$procId) { @([Fp]::ThreadNames($procId)) }
+
 $app = Start-Process -FilePath $exePath -PassThru
 $root = [uint32]$app.Id
 try {
@@ -365,11 +437,92 @@ try {
     Check "cycle ${c}: after close peak private bytes" ($after.peak_private_bytes_mb -le $maxMb) "$($after.peak_private_bytes_mb) MB (avg $($after.avg_private_bytes_mb)) <= $maxMb"
     Check "cycle ${c}: after close CPU" ($after.cpu_percent_one_core -le $maxCpu) "$($after.cpu_percent_one_core) % <= $maxCpu"
   }
+
+  # ---- Phase 3: fake game ------------------------------------------------
+  Write-Host "==== Fake game ===="
+  $g = [ordered]@{}
+  $result.game = $g
+  $names = Names $root
+  $g.threads_before = $names.Count
+  $g.named_before = @($names | Where-Object { $_ -like 'asop-*' })
+  Check 'game closed: watcher armed' (@($names | Where-Object { $_ -eq 'asop-game-watch' }).Count -eq 1) "named threads: $($g.named_before -join ', ')"
+  Check 'game closed: no game-only threads' (@($names | Where-Object { $gameThreadNames -contains $_ }).Count -eq 0) "$($names.Count) threads"
+
+  $game = Start-Process -FilePath $fakeExe -ArgumentList '-n', '900', '127.0.0.1' -PassThru -WindowStyle Hidden
+  Set-Content -Encoding utf8 -Path $fakeLog -Value '<2026-12-15T20:00:00.000Z> Log started on fake game'
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $seen = $false
+  while ($sw.Elapsed.TotalSeconds -lt 20) {
+    $names = Names $root
+    if (@($names | Where-Object { $gameThreadNames -contains $_ }).Count -eq 2) { $seen = $true; break }
+    Start-Sleep -Milliseconds 250
+  }
+  $g.start_detected_seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+  $g.named_in_game = @($names | Where-Object { $_ -like 'asop-*' })
+  Check 'game start: reader and presence threads up' $seen "after $($g.start_detected_seconds) s: $($g.named_in_game -join ', ')"
+
+  # Writer in its own process (not in the app's tree): synthetic lines only.
+  $writer = Start-Job -ArgumentList $fakeLog, ($seconds + 5) -ScriptBlock {
+    param($path, $secs)
+    $fs = [IO.File]::Open($path, 'Append', 'Write', 'ReadWrite, Delete')
+    $w = [IO.StreamWriter]::new($fs)
+    $lines = @(
+      '<2026-12-15T20:00:01.000Z> [Notice] <Join PU> address[x] port[y] shard[pub_test_1] locationId[1]',
+      '<2026-12-15T20:00:01.000Z> <RequestLocationInventory> Player[x] requested Location[RR_HUR_LEO]',
+      '<2026-12-15T20:00:01.000Z> <InvalidateAllTerrainCells> Planet OOC_Stanton_2b_Daymar',
+      '<2026-12-15T20:00:01.000Z> [Notice] <Vehicle Control Flow> some ordinary line with numbers 12345 and text',
+      '<2026-12-15T20:00:01.000Z> [Trace] <Streaming> another ordinary line, a bit longer than the others to look like real noise ....'
+    )
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $n = 0
+    while ($sw.Elapsed.TotalSeconds -lt $secs) {
+      for ($i = 0; $i -lt 10; $i++) { $w.WriteLine($lines[$n % $lines.Count]); $n++ }
+      $w.Flush()
+      Start-Sleep -Milliseconds 200
+    }
+    $w.Dispose()
+    $n
+  }
+  Start-Sleep -Seconds 2
+  $inGame = Measure-Tree $root $seconds 'in_game'
+  $inGame.tree = TreeInfo $root
+  $g.in_game = $inGame
+  Check 'in game: peak private WS' ($inGame.peak_private_ws_mb -le $GameMbMax) "$($inGame.peak_private_ws_mb) MB (avg $($inGame.avg_private_ws_mb)) <= $GameMbMax"
+  Check 'in game: peak private bytes' ($inGame.peak_private_bytes_mb -le $GameMbMax) "$($inGame.peak_private_bytes_mb) MB (avg $($inGame.avg_private_bytes_mb)) <= $GameMbMax"
+  Check 'in game: CPU' ($inGame.cpu_percent_one_core -le $GameCpuMax) "$($inGame.cpu_percent_one_core) % <= $GameCpuMax"
+  $g.lines_written = (Receive-Job -Wait $writer | Select-Object -Last 1)
+  Remove-Job $writer -Force
+  $writer = $null
+  $g.log_bytes = (Get-Item $fakeLog).Length
+  Write-Host "Fake Game.log: $($g.lines_written) lines written, $($g.log_bytes) bytes"
+
+  Stop-Process -Id $game.Id -Force
+  $game.WaitForExit()
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $ended = $false
+  while ($sw.Elapsed.TotalSeconds -lt 20) {
+    $names = Names $root
+    if (@($names | Where-Object { $gameThreadNames -contains $_ }).Count -eq 0) { $ended = $true; break }
+    Start-Sleep -Milliseconds 250
+  }
+  $g.exit_detected_seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+  $g.threads_after_exit = $names.Count
+  $g.named_after_exit = @($names | Where-Object { $_ -like 'asop-*' })
+  Check 'game exit: game threads ended' $ended "after $($g.exit_detected_seconds) s; named threads left: $($g.named_after_exit -join ', ')"
+  Check 'game exit: watcher still armed' (@($names | Where-Object { $_ -eq 'asop-game-watch' }).Count -eq 1) "threads: $($g.threads_before) before game, $($g.threads_after_exit) after exit"
+  $afterGame = Measure-Tree $root $seconds 'after_game_exit'
+  $afterGame.tree = TreeInfo $root
+  $g.after_exit = $afterGame
+  Check 'after game exit: peak private WS' ($afterGame.peak_private_ws_mb -le $maxMb) "$($afterGame.peak_private_ws_mb) MB (avg $($afterGame.avg_private_ws_mb)) <= $maxMb"
+  Check 'after game exit: peak private bytes' ($afterGame.peak_private_bytes_mb -le $maxMb) "$($afterGame.peak_private_bytes_mb) MB (avg $($afterGame.avg_private_bytes_mb)) <= $maxMb"
+  Check 'after game exit: CPU' ($afterGame.cpu_percent_one_core -le $maxCpu) "$($afterGame.cpu_percent_one_core) % <= $maxCpu"
 }
 catch {
   Check 'measurement ran' $false $_.Exception.Message
 }
 finally {
+  if ($writer) { Remove-Job $writer -Force -ErrorAction SilentlyContinue }
+  if ($game -and -not $game.HasExited) { Stop-Process -Id $game.Id -Force -ErrorAction SilentlyContinue }
   foreach ($p in [Fp]::Tree($root)) { Stop-Process -Id $p.Pid -Force -ErrorAction SilentlyContinue }
 }
 
@@ -394,6 +547,7 @@ if ($env:GITHUB_STEP_SUMMARY) {
   $rows = [System.Collections.Generic.List[object]]::new()
   if ($r.Contains('idle')) { $rows.Add($r.idle) }
   if ($r.Contains('cycles')) { foreach ($cy in $r.cycles) { foreach ($k in 'open', 'after_close') { if ($cy.Contains($k)) { $rows.Add($cy[$k]) } } } }
+  if ($r.Contains('game')) { foreach ($k in 'in_game', 'after_exit') { if ($r.game.Contains($k)) { $rows.Add($r.game[$k]) } } }
   foreach ($p in $rows) {
     $md.Add("| $($p.label) | $($p.peak_private_ws_mb) | $($p.avg_private_ws_mb) | $($p.peak_private_bytes_mb) | $($p.avg_private_bytes_mb) | $($p.cpu_percent_one_core) | $($p.max_processes) | $($p.tree.webview2) |")
   }
@@ -402,7 +556,7 @@ if ($env:GITHUB_STEP_SUMMARY) {
   $md.Add('|---|---|---|')
   foreach ($c in $checks) { $md.Add("| $($c.name) | $(if ($c.ok) { 'PASS' } else { '**FAIL**' }) | $($c.detail) |") }
   $md.Add('')
-  $md.Add("Overall: **$(if ($r.pass) { 'PASS' } else { 'FAIL' })**. Exe size $($r.exe_size_mb) MB. $($r.cycles_planned) open/close cycles. The 'open_N' rows are 3 s samples with the window up and are not held to the tray budget.")
+  $md.Add("Overall: **$(if ($r.pass) { 'PASS' } else { 'FAIL' })**. Exe size $($r.exe_size_mb) MB. $($r.cycles_planned) open/close cycles. The 'open_N' rows are 3 s samples with the window up and are not held to the tray budget. 'in_game' (fake game, Game.log growing 50 lines/s) is held to CPU <= $GameCpuMax % and <= $GameMbMax MB; 'after_game_exit' to the tray budget.")
   $md -join "`n" | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 }
 
