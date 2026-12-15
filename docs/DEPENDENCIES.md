@@ -25,6 +25,18 @@ store and revocation apply), `ureq-proto`, `httparse`, `utf8-zero`, `subtle`,
 `zeroize`, `getrandom` 0.2 (ring). `http`, `base64`, `log`, `percent-encoding`
 were already in the tree.
 
+### Size impact (Windows release exe, measured in CI)
+
+| Build | `asop-player.exe` |
+|---|---|
+| Phase 0 (`be21a55`, Windows run 49657493467) | 2.96 MB |
+| Phase 1a (`phase1/asop-core`, Windows run 49666032935) | 4.04 MB (4,231,168 bytes) |
+| Difference | +1.08 MB for ureq + rustls + ring + platform verifier + the new core code |
+
+Signed-out idle footprint did not move measurably (private WS 1.27 -> 1.39 MB,
+private bytes 1.77 -> 1.90 MB, CPU 0 %): nothing of the client is built until the
+first request (ureq builds its TLS config lazily).
+
 ### Choices and trade-offs
 
 - **Crypto provider `ring`, not `aws-lc-rs`.** aws-lc-rs builds a large C library
