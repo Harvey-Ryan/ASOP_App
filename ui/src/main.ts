@@ -37,12 +37,83 @@ function railItem(view: View, label: string): HTMLButtonElement {
   return b;
 }
 
+// ── ASOP sign-in (minimal hook; the real Account page comes later) ──────────
+
+type AuthStatus =
+  | { state: "signedOut"; reason: string | null }
+  | { state: "signingIn"; userCode: string; verifyUrl: string; expiresIn: number }
+  | { state: "signedIn"; username: string | null };
+
+const REASONS: Record<string, string> = {
+  denied: "Sign-in was refused on the ASOP website.",
+  expired: "The sign-in code expired. Start again.",
+  failed: "Sign-in failed. Try again.",
+  signedOutByServer: "ASOP signed this app out.",
+  storeFailed: "Could not save the sign-in to Windows Credential Manager.",
+};
+
+const account = el("div", { cls: "account" });
+// Re-reads the status every 3 s only while a sign-in is waiting AND this
+// window exists (the window, and this timer, are destroyed on close).
+let authTimer: number | undefined;
+
+function renderAuth(s: AuthStatus): void {
+  window.clearTimeout(authTimer);
+  authTimer = undefined;
+  const parts: (Node | string)[] = [];
+  if (s.state === "signedIn") {
+    parts.push(el("p", {}, s.username ? `Signed in to ASOP as ${s.username}.` : "Signed in to ASOP."));
+    const out = el("button", { type: "button" }, "Sign out");
+    out.addEventListener("click", () => void authAction("sign_out"));
+    parts.push(out);
+  } else if (s.state === "signingIn") {
+    const link = el("input", { readOnly: true, value: s.verifyUrl, size: 48 });
+    link.setAttribute("aria-label", "Sign-in page");
+    parts.push(
+      el("p", {}, "Open this page in your browser and confirm the code:"),
+      link,
+      el("p", {}, "Code: ", el("strong", {}, s.userCode)),
+    );
+    const cancel = el("button", { type: "button" }, "Cancel");
+    cancel.addEventListener("click", () => void authAction("sign_out"));
+    parts.push(cancel);
+    authTimer = window.setTimeout(() => void refreshAuth(), 3000);
+  } else {
+    if (s.reason) parts.push(el("p", { cls: "muted" }, REASONS[s.reason] ?? "Signed out."));
+    const go = el("button", { type: "button" }, "Sign in to ASOP");
+    go.addEventListener("click", () => void authAction("sign_in_start"));
+    parts.push(go);
+  }
+  account.replaceChildren(...parts);
+}
+
+async function refreshAuth(): Promise<void> {
+  try {
+    renderAuth(await invoke<AuthStatus>("auth_status"));
+  } catch {
+    status.textContent = "Sign-in status unavailable";
+  }
+}
+
+async function authAction(cmd: "sign_in_start" | "sign_out"): Promise<void> {
+  try {
+    await invoke(cmd);
+    status.textContent = "";
+  } catch (e) {
+    status.textContent = typeof e === "string" ? e : "Could not reach ASOP";
+  }
+  await refreshAuth();
+}
+
 function homeView(): HTMLElement {
+  void refreshAuth();
   return el(
     "section",
     { cls: "panel" },
     el("h1", {}, "ASOP Player"),
-    el("p", { cls: "muted" }, "Phase 0 shell. The app lives in the tray; closing this window frees it completely."),
+    el("p", { cls: "muted" }, "The app lives in the tray; closing this window frees it completely."),
+    el("h2", {}, "ASOP account"),
+    account,
   );
 }
 
@@ -78,6 +149,10 @@ function show(view: View): void {
   for (const [v, b] of railButtons) {
     if (v === view) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
+  }
+  if (view !== "home") {
+    window.clearTimeout(authTimer);
+    authTimer = undefined;
   }
   content.replaceChildren(view === "home" ? homeView() : settingsView());
 }
