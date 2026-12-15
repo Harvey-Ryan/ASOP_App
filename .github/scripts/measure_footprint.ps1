@@ -11,23 +11,32 @@
     1. idle       Start the exe with no arguments. Wait 15 s. Assert no
                   user-visible top-level window in the tree (visible, not
                   DWM-cloaked, non-zero size, and if layered, actually drawn;
-                  every top-level window is listed in the log either way). Sample every 1 s
-                  for budget.measure_seconds (60 s): private working set
-                  (sum over tree) and CPU time (sum over tree).
-    2. open       Start the exe again with --open-window. Single instance:
+                  every top-level window is listed in the log either way).
+                  Sample every 1 s for budget.measure_seconds (60 s).
+    2. cycles     -Cycles times (default 5), each:
+       open       Start the exe again with --open-window. Single instance:
                   that second process must exit and the running instance opens
-                  its main window. Wait 10 s. Assert the window is visible and
-                  WebView2 children exist (positive control for the detectors).
-    3. close      Post WM_CLOSE to the main window (same as clicking X).
-                  Wait 15 s. Assert the window is gone and NO WebView2
-                  process is left in the tree. Sample again for 60 s and hold
-                  that window to the same budget.
+                  its main window. WAIT (timeout 120 s) until exactly one
+                  user-visible 'ASOP Player' window exists AND the number of
+                  msedgewebview2.exe in the tree is > 0 and unchanged for 5
+                  consecutive 1 s checks (WebView2 finished starting). Assert
+                  both (positive control for the detectors). Sample 3 s.
+       close      Post WM_CLOSE to that window (same as clicking X). WAIT
+                  (timeout 30 s) until no user-visible window and NO
+                  WebView2 process is left in the tree; assert both and that
+                  the app is still running. Sampling starts no earlier than
+                  15 s after WM_CLOSE (as before), then runs for 60 s and is
+                  held to the same budget as idle.
 
-  Metrics:
+  Metrics (each summed over the tree, sampled every 1 s):
     private working set  PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize
-                         (same figure as Task Manager "Memory (private working
-                         set)"), MB = bytes / 1048576. One cross-check against
-                         the WMI perf counter WorkingSetPrivate is reported.
+                         (Task Manager "Memory (private working set)").
+    private bytes        PROCESS_MEMORY_COUNTERS_EX2.PrivateUsage: committed
+                         private memory (Task Manager "Commit size", perf
+                         counter "Private Bytes"), resident or paged out.
+    Both in MB = bytes / 1048576, both held to budget
+    private_working_set_mb_max for idle and every after-close window. One
+    cross-check of each against the WMI perf counters for the root process.
     CPU % of one core    (kernel + user CPU time used by the tree during the
                          window) / wall time * 100. Time of a process that
                          exits mid-window after its last sample is not counted.
@@ -38,11 +47,13 @@
 .PARAMETER Exe     Path to the release exe.
 .PARAMETER Budget  Path to budget.json.
 .PARAMETER Report  Path of the JSON report to write.
+.PARAMETER Cycles  Number of open/close cycles (default 5).
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Exe,
   [string]$Budget = 'budget.json',
-  [string]$Report = 'footprint-report.json'
+  [string]$Report = 'footprint-report.json',
+  [int]$Cycles = 5
 )
 
 $ErrorActionPreference = 'Stop'
@@ -119,15 +130,16 @@ public static class Fp {
     return outp;
   }
 
-  // [private working set bytes, cpu 100ns units]; -1 if the process is gone.
+  // [private working set bytes, cpu 100ns units, private bytes (commit)];
+  // all -1 if the process is gone.
   public static long[] Sample(uint pid) {
     IntPtr h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-    if (h == IntPtr.Zero) return new long[] { -1, -1 };
+    if (h == IntPtr.Zero) return new long[] { -1, -1, -1 };
     try {
       var m = new PMC_EX2(); m.cb = (uint)Marshal.SizeOf(typeof(PMC_EX2));
       long c, x, k, u;
-      if (!GetProcessMemoryInfo(h, ref m, m.cb) || !GetProcessTimes(h, out c, out x, out k, out u)) return new long[] { -1, -1 };
-      return new long[] { (long)m.PrivateWorkingSetSize.ToUInt64(), k + u };
+      if (!GetProcessMemoryInfo(h, ref m, m.cb) || !GetProcessTimes(h, out c, out x, out k, out u)) return new long[] { -1, -1, -1 };
+      return new long[] { (long)m.PrivateWorkingSetSize.ToUInt64(), k + u, (long)m.PrivateUsage.ToUInt64() };
     } finally { CloseHandle(h); }
   }
 
@@ -199,6 +211,7 @@ function Measure-Tree([uint32]$root, [int]$secs, [string]$label) {
   $last = @{}   # pid -> latest cpu
   $first = $true
   $mem = [System.Collections.Generic.List[double]]::new()
+  $commit = [System.Collections.Generic.List[double]]::new()
   $maxProcs = 0
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
   for ($i = 0; $i -le $secs; $i++) {
@@ -208,21 +221,25 @@ function Measure-Tree([uint32]$root, [int]$secs, [string]$label) {
     if ($tree.Count -eq 0) { throw "process tree of $root is gone during '$label'" }
     $maxProcs = [Math]::Max($maxProcs, $tree.Count)
     $sum = 0L
+    $sumCommit = 0L
     foreach ($p in $tree) {
       $s = [Fp]::Sample($p.Pid)
       if ($s[0] -lt 0) { continue }
       $sum += $s[0]
+      $sumCommit += $s[2]
       if (-not $base.ContainsKey($p.Pid)) { $base[$p.Pid] = $(if ($first) { $s[1] } else { 0L }) }
       $last[$p.Pid] = $s[1]
     }
     $first = $false
     $mem.Add($sum / $MB)
+    $commit.Add($sumCommit / $MB)
   }
   $wall = $sw.Elapsed.TotalSeconds
   $cpu100ns = 0L
   foreach ($k in $last.Keys) { $cpu100ns += ($last[$k] - $base[$k]) }
   $cpuPct = ($cpu100ns / 1e7) / $wall * 100.0
   $stats = $mem | Measure-Object -Average -Maximum -Minimum
+  $cstats = $commit | Measure-Object -Average -Maximum -Minimum
   [ordered]@{
     label = $label
     seconds = [Math]::Round($wall, 1)
@@ -230,6 +247,9 @@ function Measure-Tree([uint32]$root, [int]$secs, [string]$label) {
     peak_private_ws_mb = [Math]::Round($stats.Maximum, 2)
     avg_private_ws_mb = [Math]::Round($stats.Average, 2)
     min_private_ws_mb = [Math]::Round($stats.Minimum, 2)
+    peak_private_bytes_mb = [Math]::Round($cstats.Maximum, 2)
+    avg_private_bytes_mb = [Math]::Round($cstats.Average, 2)
+    min_private_bytes_mb = [Math]::Round($cstats.Minimum, 2)
     cpu_seconds = [Math]::Round($cpu100ns / 1e7, 4)
     cpu_percent_one_core = [Math]::Round($cpuPct, 4)
     max_processes = $maxProcs
@@ -238,10 +258,11 @@ function Measure-Tree([uint32]$root, [int]$secs, [string]$label) {
 
 $exePath = (Resolve-Path $Exe).Path
 Write-Host "Exe: $exePath ($([Math]::Round((Get-Item $exePath).Length / $MB, 2)) MB on disk)"
-Write-Host "Budget: private WS <= $maxMb MB, CPU <= $maxCpu % of one core, over $seconds s"
+Write-Host "Budget: private WS and private bytes <= $maxMb MB, CPU <= $maxCpu % of one core, over $seconds s"
 
 $result = [ordered]@{
-  budget = [ordered]@{ private_working_set_mb_max = $maxMb; cpu_percent_one_core_max = $maxCpu; measure_seconds = $seconds }
+  budget = [ordered]@{ private_working_set_mb_max = $maxMb; cpu_percent_one_core_max = $maxCpu; measure_seconds = $seconds; private_bytes_held_to = 'private_working_set_mb_max' }
+  cycles_planned = $Cycles
   exe_size_mb = [Math]::Round((Get-Item $exePath).Length / $MB, 2)
   runner = [ordered]@{ os = [System.Environment]::OSVersion.VersionString; cpus = [System.Environment]::ProcessorCount }
 }
@@ -260,46 +281,90 @@ try {
   $idle = Measure-Tree $root $seconds 'idle'
   $idle.tree = $idleTree
   $idle.windows = @($wins | Select-Object Class, Title, Visible, Cloaked, Width, Height, ExStyle, Layered, LayeredDrawn, UserVisible)
-  # Cross-check our private working set against the WMI perf counter for the root.
+  # Cross-check our figures against the WMI perf counters for the root.
   $wmi = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$root"
-  $ours = [Fp]::Sample($root)[0]
-  $idle.crosscheck_root_mb = [ordered]@{ psapi = [Math]::Round($ours / $MB, 2); wmi_counter = [Math]::Round([double]$wmi.WorkingSetPrivate / $MB, 2) }
+  $ours = [Fp]::Sample($root)
+  $idle.crosscheck_root_mb = [ordered]@{
+    private_ws_psapi = [Math]::Round($ours[0] / $MB, 2); private_ws_wmi = [Math]::Round([double]$wmi.WorkingSetPrivate / $MB, 2)
+    private_bytes_psapi = [Math]::Round($ours[2] / $MB, 2); private_bytes_wmi = [Math]::Round([double]$wmi.PrivateBytes / $MB, 2)
+  }
   $result.idle = $idle
   Check 'idle: peak private WS' ($idle.peak_private_ws_mb -le $maxMb) "$($idle.peak_private_ws_mb) MB (avg $($idle.avg_private_ws_mb)) <= $maxMb"
+  Check 'idle: peak private bytes' ($idle.peak_private_bytes_mb -le $maxMb) "$($idle.peak_private_bytes_mb) MB (avg $($idle.avg_private_bytes_mb)) <= $maxMb"
   Check 'idle: CPU' ($idle.cpu_percent_one_core -le $maxCpu) "$($idle.cpu_percent_one_core) % <= $maxCpu"
 
-  # ---- Phase 2: open the main window via a second instance ---------------
-  $second = Start-Process -FilePath $exePath -ArgumentList '--open-window' -PassThru
-  $exitedInTime = $second.WaitForExit(15000)
-  Check 'single instance: second process exits' $exitedInTime "second instance pid $($second.Id) exited=$exitedInTime"
-  $instances = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($exePath)) -ErrorAction SilentlyContinue)
-  Check 'single instance: one app process' ($instances.Count -eq 1) "$($instances.Count) running"
-  Start-Sleep -Seconds 10
-  $wins = @(UserWindows $root 'open')
-  $main = @($wins | Where-Object { $_.UserVisible -and $_.Title -eq 'ASOP Player' })
-  $openTree = TreeInfo $root
-  $openSample = Measure-Tree $root 3 'open'
-  $openSample.tree = $openTree
-  $openSample.visible_windows = @($wins | Where-Object { $_.UserVisible } | Select-Object Class, Title, Width, Height)
-  $result.open = $openSample
-  Check 'open: main window visible' ($main.Count -eq 1) "$($main.Count) visible 'ASOP Player' window(s)"
-  Check 'open: WebView2 running' ($openTree.webview2 -gt 0) "$($openTree.webview2) msedgewebview2.exe in tree"
+  $result.cycles = [System.Collections.Generic.List[object]]::new()
+  $exeName = [IO.Path]::GetFileNameWithoutExtension($exePath)
+  for ($c = 1; $c -le $Cycles; $c++) {
+    Write-Host "==== Cycle $c of $Cycles ===="
+    $cyc = [ordered]@{ cycle = $c }
+    $result.cycles.Add($cyc)
 
-  # ---- Phase 3: close it (WM_CLOSE, like the X button) -------------------
-  foreach ($w in $main) { [void][Fp]::PostMessageW([IntPtr]$w.Hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
-  Start-Sleep -Seconds 15
-  if ($app.HasExited) { throw "app exited when its window closed (code $($app.ExitCode)); it must stay in the tray" }
-  Check 'close: app still running in tray' (-not $app.HasExited) "pid $root alive"
-  $wins = @(UserWindows $root 'after close')
-  $visible = @($wins | Where-Object { $_.UserVisible })
-  Check 'close: no visible window' ($visible.Count -eq 0) "$($visible.Count) user-visible"
-  $closeTree = TreeInfo $root
-  Check 'close: WebView2 processes gone' ($closeTree.webview2 -eq 0) "$($closeTree.webview2) msedgewebview2.exe left in tree"
-  $after = Measure-Tree $root $seconds 'after_close'
-  $after.tree = $closeTree
-  $result.after_close = $after
-  Check 'close: peak private WS' ($after.peak_private_ws_mb -le $maxMb) "$($after.peak_private_ws_mb) MB (avg $($after.avg_private_ws_mb)) <= $maxMb"
-  Check 'close: CPU' ($after.cpu_percent_one_core -le $maxCpu) "$($after.cpu_percent_one_core) % <= $maxCpu"
+    # ---- open the main window via a second instance ----------------------
+    $second = Start-Process -FilePath $exePath -ArgumentList '--open-window' -PassThru
+    $exitedInTime = $second.WaitForExit(15000)
+    Check "cycle ${c}: second process exits" $exitedInTime "second instance pid $($second.Id) exited=$exitedInTime"
+    $instances = @(Get-Process -Name $exeName -ErrorAction SilentlyContinue)
+    Check "cycle ${c}: one app process" ($instances.Count -eq 1) "$($instances.Count) running"
+
+    # Wait for: one user-visible main window AND a WebView2 process count that
+    # is > 0 and the same for 5 checks in a row (1 s apart).
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $prev = -1; $stable = 0; $ready = $false
+    while ($sw.Elapsed.TotalSeconds -lt 120) {
+      $pids = [System.Collections.Generic.HashSet[uint32]]::new()
+      $t = [Fp]::Tree($root)
+      foreach ($p in $t) { [void]$pids.Add($p.Pid) }
+      $nMain = @([Fp]::Windows($pids) | Where-Object { $_.UserVisible -and $_.Title -eq 'ASOP Player' }).Count
+      $nWv = @($t | Where-Object { $_.Name -ieq 'msedgewebview2.exe' }).Count
+      if ($nMain -eq 1 -and $nWv -gt 0 -and $nWv -eq $prev) { $stable++ } else { $stable = 0 }
+      $prev = $nWv
+      if ($stable -ge 4) { $ready = $true; break }
+      Start-Sleep -Seconds 1
+    }
+    $cyc.open_ready_seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+    Check "cycle ${c}: open ready" $ready "window visible and WebView2 count stable after $($cyc.open_ready_seconds) s (timeout 120 s)"
+    $wins = @(UserWindows $root "cycle $c open")
+    $main = @($wins | Where-Object { $_.UserVisible -and $_.Title -eq 'ASOP Player' })
+    $openTree = TreeInfo $root
+    $openSample = Measure-Tree $root 3 "open_$c"
+    $openSample.tree = $openTree
+    $openSample.visible_windows = @($wins | Where-Object { $_.UserVisible } | Select-Object Class, Title, Width, Height)
+    $cyc.open = $openSample
+    Check "cycle ${c}: main window visible" ($main.Count -eq 1) "$($main.Count) visible 'ASOP Player' window(s)"
+    Check "cycle ${c}: WebView2 running" ($openTree.webview2 -gt 0) "$($openTree.webview2) msedgewebview2.exe in tree"
+
+    # ---- close it (WM_CLOSE, like the X button) ---------------------------
+    $closeClock = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($w in $main) { [void][Fp]::PostMessageW([IntPtr]$w.Hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+    $gone = $false
+    while ($closeClock.Elapsed.TotalSeconds -lt 30) {
+      if ($app.HasExited) { break }
+      $pids = [System.Collections.Generic.HashSet[uint32]]::new()
+      $t = [Fp]::Tree($root)
+      foreach ($p in $t) { [void]$pids.Add($p.Pid) }
+      $nVis = @([Fp]::Windows($pids) | Where-Object { $_.UserVisible }).Count
+      $nWv = @($t | Where-Object { $_.Name -ieq 'msedgewebview2.exe' }).Count
+      if ($nVis -eq 0 -and $nWv -eq 0) { $gone = $true; break }
+      Start-Sleep -Milliseconds 500
+    }
+    $cyc.close_gone_seconds = [Math]::Round($closeClock.Elapsed.TotalSeconds, 1)
+    if ($app.HasExited) { throw "app exited when its window closed (code $($app.ExitCode)); it must stay in the tray" }
+    Check "cycle ${c}: app still running in tray" (-not $app.HasExited) "pid $root alive"
+    Check "cycle ${c}: window and WebView2 gone" $gone "after $($cyc.close_gone_seconds) s (timeout 30 s)"
+    $wins = @(UserWindows $root "cycle $c after close")
+    $visible = @($wins | Where-Object { $_.UserVisible })
+    Check "cycle ${c}: no visible window" ($visible.Count -eq 0) "$($visible.Count) user-visible"
+    $closeTree = TreeInfo $root
+    Check "cycle ${c}: WebView2 processes gone" ($closeTree.webview2 -eq 0) "$($closeTree.webview2) msedgewebview2.exe left in tree"
+    while ($closeClock.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 100 }
+    $after = Measure-Tree $root $seconds "after_close_$c"
+    $after.tree = $closeTree
+    $cyc.after_close = $after
+    Check "cycle ${c}: after close peak private WS" ($after.peak_private_ws_mb -le $maxMb) "$($after.peak_private_ws_mb) MB (avg $($after.avg_private_ws_mb)) <= $maxMb"
+    Check "cycle ${c}: after close peak private bytes" ($after.peak_private_bytes_mb -le $maxMb) "$($after.peak_private_bytes_mb) MB (avg $($after.avg_private_bytes_mb)) <= $maxMb"
+    Check "cycle ${c}: after close CPU" ($after.cpu_percent_one_core -le $maxCpu) "$($after.cpu_percent_one_core) % <= $maxCpu"
+  }
 }
 catch {
   Check 'measurement ran' $false $_.Exception.Message
@@ -320,22 +385,24 @@ if ($env:GITHUB_STEP_SUMMARY) {
   $md = [System.Collections.Generic.List[string]]::new()
   $md.Add('## Footprint (whole process tree)')
   $md.Add('')
-  $md.Add("Budget ``tray_idle_game_closed``: private working set <= $maxMb MB, CPU <= $maxCpu % of one core, $seconds s.")
+  $md.Add("Budget ``tray_idle_game_closed``: private working set and private bytes <= $maxMb MB, CPU <= $maxCpu % of one core, $seconds s.")
   $md.Add('')
-  $md.Add('| Phase | Peak MB | Avg MB | CPU % one core | Processes | WebView2 procs |')
-  $md.Add('|---|---:|---:|---:|---:|---:|')
-  foreach ($k in 'idle', 'open', 'after_close') {
-    if ($r.Contains($k)) {
-      $p = $r[$k]
-      $md.Add("| $k | $($p.peak_private_ws_mb) | $($p.avg_private_ws_mb) | $($p.cpu_percent_one_core) | $($p.max_processes) | $($p.tree.webview2) |")
-    }
+  $md.Add('Private WS = private working set; private bytes = committed private memory (PrivateUsage). MB, summed over the tree.')
+  $md.Add('')
+  $md.Add('| Phase | Private WS peak | Private WS avg | Private bytes peak | Private bytes avg | CPU % one core | Processes | WebView2 procs |')
+  $md.Add('|---|---:|---:|---:|---:|---:|---:|---:|')
+  $rows = [System.Collections.Generic.List[object]]::new()
+  if ($r.Contains('idle')) { $rows.Add($r.idle) }
+  if ($r.Contains('cycles')) { foreach ($cy in $r.cycles) { foreach ($k in 'open', 'after_close') { if ($cy.Contains($k)) { $rows.Add($cy[$k]) } } } }
+  foreach ($p in $rows) {
+    $md.Add("| $($p.label) | $($p.peak_private_ws_mb) | $($p.avg_private_ws_mb) | $($p.peak_private_bytes_mb) | $($p.avg_private_bytes_mb) | $($p.cpu_percent_one_core) | $($p.max_processes) | $($p.tree.webview2) |")
   }
   $md.Add('')
   $md.Add('| Check | Result | Detail |')
   $md.Add('|---|---|---|')
   foreach ($c in $checks) { $md.Add("| $($c.name) | $(if ($c.ok) { 'PASS' } else { '**FAIL**' }) | $($c.detail) |") }
   $md.Add('')
-  $md.Add("Overall: **$(if ($r.pass) { 'PASS' } else { 'FAIL' })**. Exe size $($r.exe_size_mb) MB. The 'open' row is a 3 s sample with the window up and is not held to the tray budget.")
+  $md.Add("Overall: **$(if ($r.pass) { 'PASS' } else { 'FAIL' })**. Exe size $($r.exe_size_mb) MB. $($r.cycles_planned) open/close cycles. The 'open_N' rows are 3 s samples with the window up and are not held to the tray budget.")
   $md -join "`n" | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 }
 

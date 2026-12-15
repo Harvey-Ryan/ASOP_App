@@ -16,6 +16,7 @@
 //!   without clicking the tray; it does nothing the tray "Open" item cannot.
 
 use asop_core::settings::{Settings, SettingsStore};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -46,7 +47,20 @@ fn set_theme(theme: String, settings: State<'_, AppSettings>) -> Result<(), Stri
     Ok(())
 }
 
+/// True while the main window is being built. Building pumps window messages
+/// (WebView2 start-up), so a tray click or a second-instance forward can call
+/// `open_main_window` again before the first call returns; that call must not
+/// build a second "main" window.
+static OPENING: AtomicBool = AtomicBool::new(false);
+
 /// Show the main window, creating it (and its web view) if it does not exist.
+///
+/// The window is created HIDDEN and shown only once `build()` has returned.
+/// Reason: Tauri builds the native window first, then starts WebView2 while
+/// pumping window messages, and registers the window only after that. A close
+/// request (the X button, WM_CLOSE) handled in that gap is for a window Tauri
+/// does not know yet and is dropped: the window would stay open with its web
+/// view running. Hidden during that gap, there is no X for anyone to press.
 fn open_main_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
         let _ = w.unminimize();
@@ -54,14 +68,23 @@ fn open_main_window(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
+    if OPENING.swap(true, Ordering::SeqCst) {
+        return; // the window under construction is shown when its build returns
+    }
     let built = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
         .title("ASOP Player")
         .inner_size(960.0, 640.0)
         .min_inner_size(640.0, 420.0)
         .center()
+        .visible(false)
         .build();
-    if let Err(e) = built {
-        eprintln!("could not open main window: {e}");
+    OPENING.store(false, Ordering::SeqCst);
+    match built {
+        Ok(w) => {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        Err(e) => eprintln!("could not open main window: {e}"),
     }
 }
 
