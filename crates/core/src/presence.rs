@@ -149,6 +149,8 @@ struct PState {
     changed_at: Option<Instant>,
     retry_at: Option<Instant>,
     blocked: bool,
+    /// Between "sign-out started" and the session saying signed out.
+    signing_out: bool,
     stopping: bool,
     worker: Option<JoinHandle<()>>,
     sub: Option<Subscription>,
@@ -162,6 +164,9 @@ struct PInner {
     cv: Condvar,
     live: Arc<AtomicUsize>,
     puts: AtomicUsize,
+    /// One PUT at a time, so an "in game" in flight can never land after
+    /// the "offline" that follows it.
+    send_lock: Mutex<()>,
 }
 
 impl PInner {
@@ -184,7 +189,7 @@ impl std::fmt::Debug for Presence {
 
 /// The body wanted now, if any.
 fn desired(st: &PState, signed_in: bool) -> Option<(bool, bool)> {
-    if !signed_in || st.blocked || st.game.is_none() {
+    if !signed_in || st.blocked || st.signing_out || st.game.is_none() {
         return None;
     }
     if st.hidden {
@@ -206,13 +211,16 @@ impl Presence {
                 cv: Condvar::new(),
                 live: Arc::new(AtomicUsize::new(0)),
                 puts: AtomicUsize::new(0),
+                send_lock: Mutex::new(()),
             }),
         };
         let weak = Arc::downgrade(&p.inner);
         session.set_status_listener(move |_| {
             if let Some(i) = weak.upgrade() {
+                let signed_in = i.session.is_signed_in();
                 let mut st = i.lock();
-                if matches!(i.session.status(), crate::session::AuthStatus::SignedIn { .. }) {
+                st.signing_out = false;
+                if signed_in {
                     st.blocked = false;
                 }
                 st.changed_at = Some(Instant::now());
@@ -336,17 +344,34 @@ impl Presence {
     /// Called by the session at the start of sign-out (token still valid).
     fn offline_before_sign_out(&self) {
         let send = {
-            let st = self.inner.lock();
+            let mut st = self.inner.lock();
+            st.signing_out = true; // the worker sends nothing more
             st.last_sent.map(|b| b.0) == Some(true) && !st.blocked
         };
+        // Waits for a PUT in flight; then ours is the last word.
+        let _one = self.inner.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let send = send || self.inner.lock().last_sent.map(|b| b.0) == Some(true);
         if send {
-            send_put(&self.inner, (false, false));
+            put(&self.inner, (false, false));
         }
     }
 }
 
-/// One PUT; updates the state from the answer.
-fn send_put(inner: &PInner, body: (bool, bool)) {
+/// The worker's PUT: one at a time, and only if `body` is still wanted.
+fn send_put(inner: &PInner, body: (bool, bool), check: bool) {
+    let _one = inner.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if check {
+        let signed_in = inner.session.is_signed_in();
+        let st = inner.lock();
+        if desired(&st, signed_in) != Some(body) && !st.stopping {
+            return;
+        }
+    }
+    put(inner, body);
+}
+
+/// One PUT (caller holds `send_lock`); updates the state from the answer.
+fn put(inner: &PInner, body: (bool, bool)) {
     let r = inner.session.call(|c, t| c.put_presence(t, body.0, body.1));
     let mut st = inner.lock();
     let now = Instant::now();
@@ -392,7 +417,7 @@ fn worker(inner: &PInner) {
         match (want, due) {
             (Some(b), Some(d)) if d <= now => {
                 drop(st);
-                send_put(inner, b);
+                send_put(inner, b, true);
                 st = inner.lock();
             }
             (_, Some(d)) => {
@@ -404,11 +429,14 @@ fn worker(inner: &PInner) {
         }
     }
     // Game exit: take back an "in game".
-    let fin = (st.last_sent.map(|b| b.0) == Some(true) && !st.blocked).then_some((false, !st.hidden));
+    drop(st);
+    let _one = inner.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let st = inner.lock();
+    let fin = (st.last_sent.map(|b| b.0) == Some(true) && !st.blocked && !st.signing_out).then_some((false, !st.hidden));
     drop(st);
     if let Some(b) = fin {
         if inner.session.is_signed_in() {
-            send_put(inner, b);
+            put(inner, b);
         }
     }
 }
@@ -627,11 +655,13 @@ mod tests {
         *r.os.0.exe.lock().unwrap() = Some(r._dir.0.join("LIVE").join("Bin64").join("StarCitizen.exe"));
         *r.os.0.game.lock().unwrap() = Some(77);
         r.os.0.changes.lock().unwrap().push_back(vec![(1, r"LIVE\Game.log".into())]);
-        assert!(eventually(T, || r.svc.counts().process_handles == 1));
-        let c = r.svc.counts();
-        assert_eq!((c.log_threads, c.presence_threads), (1, 1));
-        // Debounced: nothing in the first 100 ms.
-        std::thread::sleep(Duration::from_millis(80));
+        let t0 = Instant::now();
+        assert!(eventually(T, || {
+            let c = r.svc.counts();
+            (c.process_handles, c.log_threads, c.presence_threads) == (1, 1, 1)
+        }));
+        // Debounced (150 ms): nothing in the first 100 ms.
+        std::thread::sleep(Duration::from_millis(100).saturating_sub(t0.elapsed()));
         assert!(puts(&r.mock).is_empty(), "sent before the debounce");
         assert!(eventually(T, || puts(&r.mock).len() == 1));
         assert_eq!(puts(&r.mock)[0], IN);
