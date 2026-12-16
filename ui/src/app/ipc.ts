@@ -250,6 +250,108 @@ export interface NoticesView {
 export const rolesList = () => call<RolesView>("roles_list");
 export const noticesList = () => call<NoticesView>("notices_list");
 
+// ── SOS ──────────────────────────────────────────────────────────────────────
+
+/** "on", or "off" (not switched on for this ASOP yet), or "scope" (sign in again). */
+export type Available = "on" | "off" | "scope";
+export type HelpKind = "" | "medic" | "backup" | "fuel" | "mining";
+export const HELP_KINDS: { id: HelpKind; label: string }[] = [
+  { id: "", label: "Help" },
+  { id: "medic", label: "Medic" },
+  { id: "backup", label: "Backup" },
+  { id: "fuel", label: "Fuel" },
+  { id: "mining", label: "Mining" },
+];
+export interface CallItem {
+  id: string;
+  name: string;
+  kind: HelpKind;
+  kindLabel: string;
+  system: string;
+  place: string;
+  ship: string;
+  shard: string | null;
+  handle: string | null;
+  openedAt: string;
+  expiresAt: string;
+  secondsLeft: number | null;
+  open: boolean;
+  closedWhy: string | null;
+  onIt: string[];
+  imOnIt: boolean;
+  mine: boolean;
+  guildTags: string[];
+}
+export interface HelpPanel {
+  available: Available;
+  serverNow: string;
+  mine: CallItem | null;
+  calls: CallItem[];
+  serversUnavailable: boolean;
+}
+export interface SosDraft {
+  token: string;
+  expiresIn: number;
+  inGame: boolean;
+  system: string | null;
+  place: string;
+  shard: string | null;
+  handleKnown: boolean;
+  openCall: boolean;
+}
+export const sosStatus = (force: boolean) => call<HelpPanel>("sos_status", { force });
+export const sosPrepare = (openCall: boolean) => call<SosDraft>("sos_prepare", { openCall });
+export const sosSend = (token: string, kind: HelpKind, place: string, ship: string, shareHandle: boolean) =>
+  call<Done>("sos_send", { token, kind, place, ship, shareHandle });
+export const sosUpdate = (kind: HelpKind, place: string, ship: string) => call<Done>("sos_update", { kind, place, ship });
+export const sosCancel = () => call<Done>("sos_cancel");
+export const sosOnMyWay = (callId: string) => call<Done>("sos_on_my_way", { callId });
+
+// ── Party ────────────────────────────────────────────────────────────────────
+
+export interface MemberItem {
+  member: string;
+  name: string;
+  squad: string;
+  squadLead: boolean;
+  leader: boolean;
+  you: boolean;
+  state: "online" | "away" | "gone" | "unknown";
+  goneMinutes: number | null;
+  help: boolean;
+}
+export interface PartyBox {
+  code: string;
+  private: boolean;
+  youLead: boolean;
+  max: number;
+  squads: string[];
+  members: MemberItem[];
+}
+export interface AskItem {
+  id: string;
+  kind: "invite" | "request";
+  fromName: string;
+  expiresAt: string;
+}
+export interface PartyPanel {
+  available: Available;
+  beating: boolean;
+  party: PartyBox | null;
+  asks: AskItem[];
+}
+export const SQUADS = ["A", "B", "C", "D", "E", "F"] as const;
+export const partyStatus = (force: boolean) => call<PartyPanel>("party_status", { force });
+export const partyCreate = (priv: boolean) => call<Done>("party_create", { private: priv });
+export const partyJoin = (code: string) => call<Done>("party_join", { code });
+export const partyLeave = () => call<Done>("party_leave");
+export const partyEnd = () => call<Done>("party_end");
+export const partySetPrivate = (priv: boolean) => call<Done>("party_set_private", { private: priv });
+export const partyMember = (member: string, action: "lead" | "squad" | "squadLead" | "notSquadLead", squad: string | null = null) =>
+  call<Done>("party_member", { member, action, squad });
+export const partyTakeOut = (member: string) => call<Done>("party_take_out", { member });
+export const partyAnswer = (askId: string, yes: boolean) => call<Done>("party_answer", { askId, yes });
+
 // ── Alert switches ───────────────────────────────────────────────────────────
 
 export const AREAS = [
@@ -259,6 +361,9 @@ export const AREAS = [
   { id: "loot", label: "Loot" },
   { id: "roles", label: "Roles" },
   { id: "notices", label: "Org notices" },
+  { id: "sos", label: "SOS calls from org mates" },
+  { id: "party", label: "Party invites and requests" },
+  { id: "allies", label: "SOS calls from allied servers" },
 ] as const;
 export type AreaId = (typeof AREAS)[number]["id"];
 export type Alerts = Record<AreaId, boolean>;
@@ -267,7 +372,7 @@ export const setAlert = (area: AreaId, on: boolean) => call<Alerts>("set_alert",
 
 // ── Updates pushed by the app (no polling) ───────────────────────────────────
 
-export type Push = { type: "refetch"; areas: string[] } | { type: "auth" };
+export type Push = { type: "refetch"; areas: string[] } | { type: "auth" } | { type: "open"; view: string };
 
 export function subscribe(onPush: (p: Push) => void): void {
   const ch = new Channel<Push>(onPush);

@@ -614,6 +614,54 @@ p {
   color: var(--accent);
 }
 
+/* ── SOS and party ──────────────────────────────────────────────────────── */
+.btn-danger {
+  color: var(--on-state);
+  background: var(--state-danger);
+  border-color: var(--state-danger);
+}
+
+.card-alert {
+  border-color: var(--state-danger);
+  box-shadow: inset 3px 0 0 var(--state-danger);
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px;
+  align-self: stretch;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field label {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+
+.check input {
+  accent-color: var(--accent);
+}
+
+.party-code {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+}
+
 /* ── Settings ───────────────────────────────────────────────────────────── */
 .settings-list {
   align-items: stretch;

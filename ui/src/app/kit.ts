@@ -3,7 +3,7 @@
 import { button, el, icon, type IconName } from "./dom";
 import type { Done } from "./ipc";
 
-export type ViewId = "home" | "events" | "jobs" | "market" | "loot" | "notices" | "settings";
+export type ViewId = "home" | "events" | "jobs" | "market" | "loot" | "notices" | "sos" | "party" | "settings";
 
 export interface Result {
   ok: boolean;

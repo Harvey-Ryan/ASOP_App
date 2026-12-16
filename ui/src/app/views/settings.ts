@@ -84,7 +84,10 @@ function render(d: SettingsData, ctx: Ctx): Node {
       null,
       el("p", { cls: "meta" }, "Each area stays on while you are signed in; these switches only say whether it alerts you."),
       alerts,
-      notice("Help calls (SOS) alert you always; they come in a later version.", "info"),
+      notice(
+        "SOS calls from org mates alert you even with every other area off; turn that switch off to stop them. Allied calls take effect once ASOP supports allies.",
+        "info",
+      ),
     ),
     section("Presence", null, presence),
     section("Theme", null, grid),
