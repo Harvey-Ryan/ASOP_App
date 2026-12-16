@@ -1,0 +1,54 @@
+# AUDIT PROBE (temporary, removed again on this branch): 50 window
+# open/close cycles of the release exe, memory/handles/threads per cycle.
+name: Window memory probe
+on:
+  push:
+    branches: [audit/window-memory]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: window-memory-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  cycles:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Cache cargo registry and target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-wm-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-wm-cargo-
+      - name: npm ci
+        working-directory: ui
+        run: npm ci
+      - name: Build UI
+        working-directory: ui
+        run: npm run build
+      - name: Release build
+        run: cargo build --release --locked -p asop-player
+      - name: 50 open/close cycles
+        shell: pwsh
+        run: ./.github/scripts/window_cycles.ps1 -Exe target/release/asop-player.exe -Cycles 50 -Label "release ${{ github.sha }}" -Csv window-cycles.csv -Details window-cycles-details.txt
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-cycles
+          path: window-cycles*
+          if-no-files-found: warn
