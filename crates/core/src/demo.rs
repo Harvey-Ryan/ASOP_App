@@ -8,6 +8,7 @@
 
 use crate::asop::{ApiError, IdempotencyKey};
 use crate::contract::*;
+use crate::sos::LiveSource;
 use crate::views::Source;
 use serde::de::DeserializeOwned;
 
@@ -104,6 +105,80 @@ impl Source for Demo {
     }
 }
 
+const NOW: &str = "2026-12-03T20:15:00.000Z";
+
+fn help_call(id: &str, name: &str, kind: &str, place: &str, ship: &str, mine: bool, on_it: &[&str]) -> serde_json::Value {
+    let on: Vec<serde_json::Value> = on_it.iter().map(|n| serde_json::json!({"discordId":"0","username":n,"at":NOW})).collect();
+    serde_json::json!({"id":id,"discordId":"0","username":name,"kind":kind,"system":"Stanton","place":place,"ship":ship,"seenAt":null,
+        "handle":null,"shard":"pub_euw1b_0000_100","vitals":null,"vitalsAt":null,"openedAt":"2026-12-03T20:08:00.000Z",
+        "expiresAt":"2026-12-03T20:38:00.000Z","closedAt":null,"closedWhy":null,"onIt":on,"mine":mine,"imOnIt":false,"guildTags":["F919"]})
+}
+
+fn party_state() -> serde_json::Value {
+    let m = |name: &str, squad: &str, lead: bool, leader: bool, you: bool, state: &str, help: bool| {
+        serde_json::json!({"discordId":format!("1{}", name.len()),"username":name,"squad":squad,"squadLead":lead,"leader":leader,"you":you,
+            "state":state,"goneMinutes":null,"vitals":null,"vitalsAt":null,"help":help})
+    };
+    serde_json::json!({"serverNow":NOW,"party":{"code":"7K2QMX","private":false,"youLead":true,"leaderId":"0","leadSquad":"A","max":12,"squads":["A","B"],
+        "members":[m("toad.pilot","A",true,true,true,"online",false),m("Wing","A",false,false,false,"online",true),m("Rook","B",true,false,false,"away",false),m("Mags","",false,false,false,"gone",false)]},
+        "asks":[{"id":"ask1","kind":"request","fromId":"0","fromName":"Vex","at":NOW,"expiresAt":"2026-12-03T20:17:00.000Z"}],
+        "beatMs":5000,"events":[],"eventsTop":0})
+}
+
+fn party_written() -> Result<PartyWrite, ApiError> {
+    json(serde_json::json!({"done":"changed","state":party_state()}))
+}
+
+impl LiveSource for Demo {
+    fn alerts(&self) -> Result<AlertsAnswer, ApiError> {
+        Ok(AlertsAnswer { success: true, data: Vec::new(), server_now: NOW.into() })
+    }
+    fn help(&self) -> Result<Help, ApiError> {
+        json(serde_json::json!({"serverNow":NOW,"mine":null,"hiddenGuilds":0,"serversUnavailable":false,"calls":[
+            help_call("demo1","Wing","medic","Daymar, near Shubin SAL-2","Cutlass Red",false,&["Rook"]),
+            help_call("demo2","Mags","fuel","ARC-L1","Prospector",false,&[])]}))
+    }
+    fn open_help(&self, _: &HelpBody) -> Result<HelpOpened, ApiError> {
+        json(serde_json::json!({"serverNow":NOW,"again":false,"call":help_call("demo0",self.username(),"","Daymar","",true,&[])}))
+    }
+    fn update_help(&self, _: &HelpBody) -> Result<HelpUpdated, ApiError> {
+        json(serde_json::json!({"serverNow":NOW,"call":null}))
+    }
+    fn cancel_help(&self) -> Result<HelpCancelled, ApiError> {
+        Ok(HelpCancelled { cancelled: false })
+    }
+    fn help_on_it(&self, id: &str) -> Result<HelpCall, ApiError> {
+        json(help_call(id, "Wing", "medic", "Daymar", "", false, &[]))
+    }
+    fn party(&self) -> Result<PartyState, ApiError> {
+        json(party_state())
+    }
+    fn party_create(&self, _: bool) -> Result<PartyWrite, ApiError> {
+        party_written()
+    }
+    fn party_set_private(&self, _: bool) -> Result<PartyWrite, ApiError> {
+        party_written()
+    }
+    fn party_join(&self, _: &str) -> Result<PartyWrite, ApiError> {
+        party_written()
+    }
+    fn party_leave(&self) -> Result<PartyWrite, ApiError> {
+        party_written()
+    }
+    fn party_end(&self) -> Result<PartyWrite, ApiError> {
+        party_written()
+    }
+    fn party_member(&self, _: &str, _: &PartyMemberBody) -> Result<PartyWrite, ApiError> {
+        party_written()
+    }
+    fn party_take_out(&self, _: &str) -> Result<PartyWrite, ApiError> {
+        party_written()
+    }
+    fn party_answer(&self, _: &str, _: bool) -> Result<PartyWrite, ApiError> {
+        party_written()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +198,19 @@ mod tests {
         assert_eq!(views::roles(&d, &f).unwrap().roles.len(), 3);
         assert_eq!(views::notices(&d, &f).unwrap().notices.len(), 1);
         assert!(views::job_take(&d, G1, "j1").unwrap().message.contains("DEMO1"));
+    }
+
+    #[test]
+    fn demo_answers_sos_and_party_without_beating() {
+        use crate::party::{Party, PartyConfig};
+        use crate::sos::{Sos, SosConfig};
+        let party = Party::new(None, || false, |_| {}, PartyConfig::default());
+        let sos = Sos::new(std::sync::Arc::new(Demo), crate::presence::GameInfo::default, party, None, SosConfig::default());
+        assert_eq!(sos.help_view(false).unwrap().calls.len(), 2);
+        let p = sos.party_view(false).unwrap();
+        assert_eq!(p.party.unwrap().members.len(), 4);
+        assert_eq!(sos.party().live_threads(), 0, "the demo never beats");
+        let d = sos.prepare(false).unwrap();
+        assert!(sos.send(&d.token, "medic", "Daymar", "", false).is_ok());
     }
 }

@@ -1062,7 +1062,7 @@ pub struct OrgNotices {
 // ── Help calls ───────────────────────────────────────────────────────────────
 
 /// `HelpVitals` / `PartyVitals`: whole per cent, open calls / live members only.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Vitals {
     /// Health.
     #[serde(default)]
@@ -1348,4 +1348,161 @@ pub struct PartyState {
     pub events: Vec<PartyEvent>,
     /// Newest event id.
     pub events_top: i64,
+}
+
+// ── Help calls and party: request bodies and write answers ───────────────────
+
+/// Body of `POST` / `PATCH /desktop/help` (`HelpBody`). Every field is
+/// optional and left out when `None` (ASOP leaves such a field as it is).
+///
+/// `vitals` is part of the contract, so the type can carry it once the app
+/// reads telemetry (Phase 4); until then the app never fills it (tested in
+/// `sos`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelpBody {
+    /// Kind (`""` = plain).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<HelpKind>,
+    /// Star system (one of ASOP's `HELP_SYSTEMS`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// Place, at most 60 characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// Ship, at most 60 characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ship: Option<String>,
+    /// In-game name (2-60 of `[A-Za-z0-9_-]`); only when the player ticks
+    /// "share my in-game name".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    /// Game server id from the Game.log; never an address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shard: Option<String>,
+    /// Health, oxygen, fuel. Never set before Phase 4.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vitals: Option<Vitals>,
+}
+
+/// `HelpOpened` (`POST /desktop/help`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelpOpened {
+    /// ASOP's clock.
+    pub server_now: String,
+    /// The person already had an open call; it was updated.
+    pub again: bool,
+    /// The call.
+    pub call: HelpCall,
+}
+
+/// `HelpUpdated` (`PATCH /desktop/help`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelpUpdated {
+    /// ASOP's clock.
+    pub server_now: String,
+    /// `None` when the person has no open call.
+    pub call: Option<HelpCall>,
+}
+
+/// `HelpCancelled` (`DELETE /desktop/help`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct HelpCancelled {
+    /// A call was open and is now cancelled.
+    pub cancelled: bool,
+}
+
+/// `PartyWrite.done`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PartyDone {
+    /// Made a new party.
+    New,
+    /// Joined.
+    Joined,
+    /// Asked to join a private party.
+    Asked,
+    /// Already in it.
+    Already,
+    /// Left.
+    Left,
+    /// Ask withdrawn.
+    Unasked,
+    /// Nothing to do.
+    None,
+    /// Party ended.
+    Ended,
+    /// Made private.
+    Private,
+    /// Made open.
+    Open,
+    /// Member changed.
+    Changed,
+    /// Member taken out.
+    Out,
+    /// Invited.
+    Invited,
+    /// Said no.
+    No,
+    /// Let in.
+    LetIn,
+    /// Unknown.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `PartyWrite` (every party write).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PartyWrite {
+    /// What happened.
+    pub done: PartyDone,
+    /// The party as it is now.
+    pub state: PartyState,
+}
+
+/// Body of `POST /desktop/party` and `PATCH /desktop/party`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PartyPrivateBody {
+    /// Private party (joining asks the leader).
+    pub private: bool,
+}
+
+/// Body of `POST /desktop/party/join`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PartyJoinBody {
+    /// The 6-character code.
+    pub code: String,
+}
+
+/// Body of `PUT /desktop/party/beat`. No vitals before Phase 4 (the
+/// contract's `vitals` is optional; a beat without it empties them), and no
+/// `since` (the app does not show crew calls yet, so it asks for none).
+#[derive(Debug, Clone, Serialize)]
+pub struct PartyBeatBody {
+    /// The game is not running.
+    pub away: bool,
+}
+
+/// Body of `PATCH /desktop/party/members/{discordId}`.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyMemberBody {
+    /// Squad `""` or `A`-`F`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub squad: Option<String>,
+    /// Squad lead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub squad_lead: Option<bool>,
+    /// Hand over the party lead (only `true`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leader: Option<bool>,
+}
+
+/// Body of `POST /desktop/party/asks/{id}`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PartyAnswerBody {
+    /// Accept.
+    pub yes: bool,
 }

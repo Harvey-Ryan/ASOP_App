@@ -503,6 +503,81 @@ impl Client {
             None => self.get("/party", t),
         }
     }
+
+    /// `POST /desktop/help`: open the person's call, or update the open one
+    /// (`again: true`).
+    pub fn open_help(&self, t: &Token, body: &HelpBody) -> Result<HelpOpened, ApiError> {
+        self.send::<_, Envelope<HelpOpened>>(http::Method::POST, "/help", t, Some(body), None).map(|e| e.data)
+    }
+
+    /// `PATCH /desktop/help`: change the open call (`call: None` when none).
+    pub fn update_help(&self, t: &Token, body: &HelpBody) -> Result<HelpUpdated, ApiError> {
+        self.send::<_, Envelope<HelpUpdated>>(http::Method::PATCH, "/help", t, Some(body), None).map(|e| e.data)
+    }
+
+    /// `DELETE /desktop/help`: cancel the open call.
+    pub fn cancel_help(&self, t: &Token) -> Result<HelpCancelled, ApiError> {
+        self.send::<(), Envelope<HelpCancelled>>(http::Method::DELETE, "/help", t, None, None).map(|e| e.data)
+    }
+
+    /// `POST /desktop/help/{id}/onit`: "on my way".
+    pub fn help_on_it(&self, t: &Token, call: &str) -> Result<HelpCall, ApiError> {
+        let path = format!("/help/{}/onit", seg(call)?);
+        self.send::<(), Envelope<HelpCall>>(http::Method::POST, &path, t, None, None).map(|e| e.data)
+    }
+
+    fn party_write<B: Serialize>(&self, t: &Token, method: http::Method, path: &str, body: Option<&B>) -> Result<PartyWrite, ApiError> {
+        self.send::<B, Envelope<PartyWrite>>(method, path, t, body, None).map(|e| e.data)
+    }
+
+    /// `POST /desktop/party`: make a party (leaving any other).
+    pub fn party_create(&self, t: &Token, private: bool) -> Result<PartyWrite, ApiError> {
+        self.party_write(t, http::Method::POST, "/party", Some(&PartyPrivateBody { private }))
+    }
+
+    /// `PATCH /desktop/party`: private or open (leader only).
+    pub fn party_set_private(&self, t: &Token, private: bool) -> Result<PartyWrite, ApiError> {
+        self.party_write(t, http::Method::PATCH, "/party", Some(&PartyPrivateBody { private }))
+    }
+
+    /// `POST /desktop/party/join` with a code already checked by the caller.
+    pub fn party_join(&self, t: &Token, code: &str) -> Result<PartyWrite, ApiError> {
+        self.party_write(t, http::Method::POST, "/party/join", Some(&PartyJoinBody { code: seg(code)?.to_owned() }))
+    }
+
+    /// `POST /desktop/party/leave`.
+    pub fn party_leave(&self, t: &Token) -> Result<PartyWrite, ApiError> {
+        self.party_write::<()>(t, http::Method::POST, "/party/leave", None)
+    }
+
+    /// `POST /desktop/party/end` (leader only).
+    pub fn party_end(&self, t: &Token) -> Result<PartyWrite, ApiError> {
+        self.party_write::<()>(t, http::Method::POST, "/party/end", None)
+    }
+
+    /// `PUT /desktop/party/beat`: the heartbeat, every `beatMs` while in a party.
+    pub fn party_beat(&self, t: &Token, away: bool) -> Result<PartyState, ApiError> {
+        self.send::<_, Envelope<PartyState>>(http::Method::PUT, "/party/beat", t, Some(&PartyBeatBody { away }), None)
+            .map(|e| e.data)
+    }
+
+    /// `PATCH /desktop/party/members/{discordId}` (leader only).
+    pub fn party_member(&self, t: &Token, member: &str, body: &PartyMemberBody) -> Result<PartyWrite, ApiError> {
+        let path = format!("/party/members/{}", seg(member)?);
+        self.party_write(t, http::Method::PATCH, &path, Some(body))
+    }
+
+    /// `DELETE /desktop/party/members/{discordId}`: take someone out (leader only).
+    pub fn party_take_out(&self, t: &Token, member: &str) -> Result<PartyWrite, ApiError> {
+        let path = format!("/party/members/{}", seg(member)?);
+        self.party_write::<()>(t, http::Method::DELETE, &path, None)
+    }
+
+    /// `POST /desktop/party/asks/{id}`: answer an invite or a join request.
+    pub fn party_answer(&self, t: &Token, ask: &str, yes: bool) -> Result<PartyWrite, ApiError> {
+        let path = format!("/party/asks/{}", seg(ask)?);
+        self.party_write(t, http::Method::POST, &path, Some(&PartyAnswerBody { yes }))
+    }
 }
 
 /// The routes this client calls: (method, contract path, scope or "" for
@@ -533,6 +608,19 @@ pub const ROUTES: &[(&str, &str, &str)] = &[
     ("get", "/desktop/org-notices", "events:read"),
     ("get", "/desktop/help", "help:read"),
     ("get", "/desktop/party", "party:read"),
+    ("post", "/desktop/help", "help:write"),
+    ("patch", "/desktop/help", "help:write"),
+    ("delete", "/desktop/help", "help:write"),
+    ("post", "/desktop/help/{id}/onit", "help:write"),
+    ("post", "/desktop/party", "party:write"),
+    ("patch", "/desktop/party", "party:write"),
+    ("post", "/desktop/party/join", "party:write"),
+    ("post", "/desktop/party/leave", "party:write"),
+    ("post", "/desktop/party/end", "party:write"),
+    ("put", "/desktop/party/beat", "party:write"),
+    ("patch", "/desktop/party/members/{discordId}", "party:write"),
+    ("delete", "/desktop/party/members/{discordId}", "party:write"),
+    ("post", "/desktop/party/asks/{id}", "party:write"),
 ];
 
 #[cfg(test)]

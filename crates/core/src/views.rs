@@ -914,6 +914,11 @@ pub enum Push {
     },
     /// The sign-in state changed: read `auth_status` again.
     Auth,
+    /// Show this view (a toast was clicked while the window was open).
+    Open {
+        /// View name (one of `notify::VIEWS`).
+        view: &'static str,
+    },
 }
 
 /// The push for an alert-stream notice, if any view shows that data.
@@ -927,7 +932,8 @@ pub fn push_for(n: &Notice) -> Option<Push> {
             // Org notices share the events scope on ASOP.
             NoticeKind::Events => &["events", "notices", "home"],
             NoticeKind::Loot => &["loot", "home"],
-            NoticeKind::Help | NoticeKind::Party => &[],
+            NoticeKind::Help => &["sos"],
+            NoticeKind::Party => &["party"],
         };
         for a in add {
             if !areas.contains(a) {
@@ -1244,7 +1250,8 @@ mod tests {
         assert_eq!(n(vec![]), Some(Push::Refetch { areas: vec!["all"] }));
         assert_eq!(n(vec![NoticeKind::Events]), Some(Push::Refetch { areas: vec!["events", "notices", "home"] }));
         assert_eq!(n(vec![NoticeKind::Loot, NoticeKind::Events]), Some(Push::Refetch { areas: vec!["loot", "home", "events", "notices"] }));
-        assert_eq!(n(vec![NoticeKind::Help, NoticeKind::Party]), None);
+        assert_eq!(n(vec![NoticeKind::Help, NoticeKind::Party]), Some(Push::Refetch { areas: vec!["sos", "party"] }));
+        assert_eq!(serde_json::to_string(&Push::Open { view: "sos" }).unwrap(), r#"{"type":"open","view":"sos"}"#);
         assert_eq!(serde_json::to_string(&Push::Auth).unwrap(), r#"{"type":"auth"}"#);
         assert_eq!(
             serde_json::to_string(&Push::Refetch { areas: vec!["loot"] }).unwrap(),

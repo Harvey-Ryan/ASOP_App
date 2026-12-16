@@ -334,6 +334,45 @@ impl Session {
     }
 }
 
+/// Makes calls with the session's token on its OWN HTTP agent, for a
+/// background worker that must stop at once: shutting that agent (as
+/// [`crate::stream::Worker`] does when halted) cuts a call in flight. The
+/// token stays inside the session; a call after sign-out answers
+/// [`ApiError::Unauthorized`] without touching the network, and a 401 signs
+/// the session out like [`Session::call`].
+pub(crate) struct Caller {
+    inner: Weak<Inner>,
+    client: Client,
+}
+
+impl Caller {
+    /// The agent's client (hand it to [`crate::stream::Worker::spawn`]).
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// Run one call with the current token.
+    pub(crate) fn call<T>(&self, f: impl FnOnce(&Client, &Token) -> Result<T, ApiError>) -> Result<T, ApiError> {
+        let inner = self.inner.upgrade().ok_or(ApiError::Unauthorized)?;
+        let (token, gen) = {
+            let st = inner.lock();
+            (st.token.clone().ok_or(ApiError::Unauthorized)?, st.gen)
+        };
+        let r = f(&self.client, &token);
+        if matches!(r, Err(ApiError::Unauthorized)) {
+            inner.server_signed_out(gen);
+        }
+        r
+    }
+}
+
+impl Session {
+    /// A [`Caller`] with its own agent (nothing opens until a call is made).
+    pub(crate) fn caller(&self) -> Caller {
+        Caller { inner: Arc::downgrade(&self.inner), client: self.inner.client.fork() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

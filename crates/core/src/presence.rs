@@ -94,6 +94,8 @@ pub struct GameInfo {
     pub location: Option<String>,
     /// Last planet or moon the player came near (`Daymar`).
     pub near: Option<String>,
+    /// Star system of that planet or moon (`Stanton`, `Pyro`, `Nyx`).
+    pub system: Option<String>,
     #[serde(skip)]
     handle: Option<String>,
 }
@@ -114,7 +116,10 @@ impl GameInfo {
             Parsed::Shard { shard } => self.shard = Some(shard.clone()),
             Parsed::FrontEnd => self.in_universe = false,
             Parsed::Location { token } => self.location = Some(token.clone()),
-            Parsed::Near { name, .. } => self.near = Some(name.clone()),
+            Parsed::Near { name, system, .. } => {
+                self.near = Some(name.clone());
+                self.system = Some(system.clone());
+            }
         }
     }
 
@@ -122,6 +127,12 @@ impl GameInfo {
     /// sent to the UI).
     pub fn handle(&self) -> Option<&str> {
         self.handle.as_deref()
+    }
+
+    /// Tests only: set the in-memory handle.
+    #[cfg(test)]
+    pub(crate) fn set_handle(&mut self, h: &str) {
+        self.handle = Some(h.to_owned());
     }
 }
 
@@ -804,7 +815,7 @@ mod tests {
         let s = PresenceStatus { show_as_offline: true, sending: "hidden", game: GameInfo { running: true, channel: Some("PTU".into()), handle: Some("x".into()), ..GameInfo::default() } };
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
-            r#"{"showAsOffline":true,"sending":"hidden","game":{"running":true,"channel":"PTU","loggedIn":false,"inUniverse":false,"shard":null,"location":null,"near":null}}"#
+            r#"{"showAsOffline":true,"sending":"hidden","game":{"running":true,"channel":"PTU","loggedIn":false,"inUniverse":false,"shard":null,"location":null,"near":null,"system":null}}"#
         );
     }
 }

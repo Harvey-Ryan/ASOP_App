@@ -232,6 +232,23 @@ fn the_apps_types_read_every_answer() {
     d.reads::<Envelope<OrgNotices>>("get", "/desktop/org-notices");
     d.reads::<Envelope<Help>>("get", "/desktop/help");
     d.reads::<Envelope<PartyState>>("get", "/desktop/party");
+    d.reads::<Envelope<HelpOpened>>("post", "/desktop/help");
+    d.reads::<Envelope<HelpUpdated>>("patch", "/desktop/help");
+    d.reads::<Envelope<HelpCancelled>>("delete", "/desktop/help");
+    d.reads::<Envelope<HelpCall>>("post", "/desktop/help/{id}/onit");
+    d.reads::<Envelope<PartyState>>("put", "/desktop/party/beat");
+    for (m, p) in [
+        ("post", "/desktop/party"),
+        ("patch", "/desktop/party"),
+        ("post", "/desktop/party/join"),
+        ("post", "/desktop/party/leave"),
+        ("post", "/desktop/party/end"),
+        ("patch", "/desktop/party/members/{discordId}"),
+        ("delete", "/desktop/party/members/{discordId}"),
+        ("post", "/desktop/party/asks/{id}"),
+    ] {
+        d.reads::<Envelope<PartyWrite>>(m, p);
+    }
     // Refusals: the app reads only the code.
     let (w, e) = d.deref("main", &d.main["components"]["schemas"]["ErrorEnvelope"]);
     for full in [false, true] {
@@ -250,6 +267,40 @@ fn the_apps_request_bodies_fit() {
     d.body_fits("put", "/desktop/guilds/{guildId}/events/{eventId}/rsvp", j(&RsvpBody { role: None, tentative: true }));
     d.body_fits("put", "/desktop/guilds/{guildId}/events/{eventId}/waitlist", j(&WaitlistBody { role: "r".into() }));
     d.body_fits("post", "/desktop/guilds/{guildId}/loot/sessions/{sessionId}/pick", j(&PickBody { item_id: "i".into() }));
+    let full = HelpBody {
+        kind: Some(HelpKind::Medic),
+        system: Some("Stanton".into()),
+        place: Some("p".into()),
+        ship: Some("s".into()),
+        handle: Some("h_1".into()),
+        shard: Some("pub_1".into()),
+        vitals: None,
+    };
+    for m in ["post", "patch"] {
+        d.body_fits(m, "/desktop/help", j(&full));
+        d.body_fits(m, "/desktop/help", j(&HelpBody::default()));
+    }
+    // HelpBody's kinds are the contract's.
+    let (_, op) = d.operation("post", "/desktop/help");
+    let (w, hb) = d.deref("main", &op["requestBody"]["content"]["application/json"]["schema"]);
+    let kinds = d.deref(w, &hb["properties"]["kind"]).1["enum"].clone();
+    for k in kinds.as_array().unwrap() {
+        let parsed: HelpKind = serde_json::from_value(k.clone()).unwrap();
+        assert_ne!(parsed, HelpKind::Unknown);
+        assert_eq!(serde_json::to_value(parsed).unwrap(), *k);
+    }
+    d.body_fits("post", "/desktop/party", j(&PartyPrivateBody { private: true }));
+    d.body_fits("patch", "/desktop/party", j(&PartyPrivateBody { private: false }));
+    d.body_fits("post", "/desktop/party/join", j(&PartyJoinBody { code: "7K2QMX".into() }));
+    d.body_fits("put", "/desktop/party/beat", j(&PartyBeatBody { away: true }));
+    d.body_fits("post", "/desktop/party/asks/{id}", j(&PartyAnswerBody { yes: true }));
+    for b in [
+        PartyMemberBody { leader: Some(true), ..Default::default() },
+        PartyMemberBody { squad: Some("A".into()), ..Default::default() },
+        PartyMemberBody { squad_lead: Some(false), ..Default::default() },
+    ] {
+        d.body_fits("patch", "/desktop/party/members/{discordId}", j(&b));
+    }
     // Writes that need an Idempotency-Key still do.
     for p in [
         "/desktop/guilds/{guildId}/jobs/{jobId}/take",
@@ -298,6 +349,7 @@ fn the_app_knows_every_enum_value() {
     known(&d, "main", "/components/schemas/PartyMember/properties/state", MemberState::Unknown);
     known(&d, "main", "/components/schemas/PartyAsk/properties/kind", PartyAskKind::Unknown);
     known(&d, "main", "/components/schemas/PartyEvent/properties/kind", PartyEventKind::Unknown);
+    known(&d, "main", "/components/schemas/PartyWrite/properties/done", PartyDone::Unknown);
     // Scope::as_str round-trips.
     for v in d.enum_values("main", "/components/schemas/Scope") {
         let s: Scope = serde_json::from_value(v.clone()).unwrap();

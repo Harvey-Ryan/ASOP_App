@@ -97,6 +97,37 @@ subscribe to core services. A module that is switched off holds nothing.
 - `scripts/guardrails/check_ui.py`: colours only from `themes.css`, text at
   least 13 px, and the built bundle holds no other colour.
 
+## SOS, party and notifications (Phase 1d)
+
+- `crates/core/src/sos.rs`: SOS help calls and the party actions; both are
+  behind ASOP server flags (`DESKTOP_HELP=on`, `DESKTOP_PARTIES=on`). ASOP's
+  404 `not_enabled` is remembered for 10 minutes (the views say "not
+  switched on for this ASOP yet" without asking again); `missing_scope`
+  until the next sign-in.
+- Sending an SOS takes two steps: `sos_prepare` gives a one-time confirm
+  token (60 s); `sos_send` is refused in Rust without it. A call carries the
+  kind, star system and game server id (shard) from the Game.log, a place and
+  ship the player can edit, and the in-game name only if ticked. Never vitals
+  before Phase 4 (`HelpBody.vitals` exists, always `None`), never an address.
+- Who sees a call is ASOP's rule (org mates in servers the caller is in).
+  Allied servers are a server change only; the `allies` switch is stored and
+  takes effect then.
+- `crates/core/src/party.rs`: while the player is in a party, ONE heartbeat
+  thread (`PUT /desktop/party/beat`, every `beatMs`, 5-30 s) carries `away`
+  only. It is the app's only periodic timer and exists only in a party; it
+  stops on leave, end, taken out, sign-out, a refused beat and Quit. Members
+  reach the window by a per-process reference, never their Discord id.
+- `crates/core/src/notify.rs`: ONE hub. Alert-stream notices become at most
+  one fetch per kind (a burst collapses into one more), run on Tauri's
+  blocking pool; toasts go by the per-area switches. `sos` (default on) works
+  with every other switch off; switching it off silences SOS. Toasts say only
+  what the window shows; never ids, tokens, shards, in-game names or vitals.
+  Jobs, market, roles and org notices have no live signal from ASOP, so they
+  do not alert (no polling).
+- `crates/core/src/toast.rs` (Windows): WinRT toasts through the `windows`
+  crate; one HKCU value names the app (`ASOP.Player`). A click opens the
+  window on the area's view; "On my way" answers the call.
+
 ## Themes
 
 `ui/src/theme/themes.css` holds every colour. Themes: Toad Uplink (default),

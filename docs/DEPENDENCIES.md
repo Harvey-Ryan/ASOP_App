@@ -79,3 +79,18 @@ needed by `CreateEventW` / `CreateFileW`), `Win32_Storage_FileSystem`
 
 `unsafe` is now allowed in one more module, `crates/core/src/winsys.rs`
 (Windows only): the kernel32 calls above, each with a `SAFETY:` comment.
+
+## Phase 1d: SOS, party, Windows notifications (`crates/core`)
+
+No new crate. Two crates already in the Windows graph get more features:
+
+| Crate | Version | Change | Why | Alternatives considered |
+|---|---|---|---|---|
+| `windows` | =0.62.2 (Windows only) | Now a direct dependency of `asop-core` (it was already in the tree at this exact version through `tao`, `wry` and `webview2-com`), `default-features = false`, features `std`, `Data_Xml_Dom`, `Foundation_Collections`, `UI_Notifications` | Windows toast notifications (`ToastNotificationManager`, `ToastNotification`, `XmlDocument`, the click handler, the Action Center history for the CI proof). | `tauri-plugin-notification` (pulls `notify-rust` + `tauri-winrt-notification` + `quick-xml`, and exposes notifications to the web view); `winrt-notification` / `notify-rust` (new crates doing the same calls); tray balloon via `Shell_NotifyIconW` (needs the tray icon's window, which `tray-icon` does not expose, and no button for "On my way"). |
+| `windows-sys` | =0.61.2 (already direct) | + `Win32_System_Registry` | One `RegSetKeyValueW`: `HKCU\Software\Classes\AppUserModelId\ASOP.Player` `DisplayName`, the name Windows shows on the app's toasts (unpackaged apps need it). | A Start-menu shortcut with an AppUserModelID (needs an installer; installers come later). |
+
+`Cargo.lock` gains one line: `asop-core` now lists `windows` among its
+dependencies. No package is added or changes version. `unsafe` is allowed in
+one more module, `crates/core/src/toast.rs` (Windows only): the one registry
+call, with a `SAFETY:` comment. Exe size: see the Phase 1d PR (measured by the
+Windows workflow).

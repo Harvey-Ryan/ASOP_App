@@ -135,6 +135,10 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/screenshots.ps1 -Exe target/release/asop-player.exe -Out screenshots
 
+      - name: Toast proof (CI only, ui-demo build shows the demo SOS calls as Windows toasts)
+        shell: pwsh
+        run: ./.github/scripts/toast_check.ps1 -Exe target/release/asop-player.exe -Out screenshots
+
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
