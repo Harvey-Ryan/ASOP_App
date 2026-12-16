@@ -12,6 +12,7 @@ param(
   [int]$SettleSeconds = 10,
   [int]$OpenHoldSeconds = 3,
   [string]$Label = 'baseline',
+  [int]$IdleControlSeconds = 180,
   [string]$Csv = 'window-cycles.csv',
   [string]$Details = 'window-cycles-details.txt'
 )
@@ -62,6 +63,85 @@ public static class Wc {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
 
+  [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int c, IntPtr buf, int len, out int ret);
+  [DllImport("ntdll.dll")] static extern int NtQueryObject(IntPtr h, int c, IntPtr buf, int len, out int ret);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll")] static extern uint GetProcessId(IntPtr h);
+  [DllImport("kernel32.dll")] static extern uint GetThreadId(IntPtr h);
+  [DllImport("kernel32.dll")] static extern uint GetProcessIdOfThread(IntPtr h);
+  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint c);
+  [DllImport("kernel32.dll")] static extern bool DuplicateHandle(IntPtr sp, IntPtr sh, IntPtr tp, out IntPtr th, uint a, bool i, uint o);
+
+  // Type index -> type name (ObjectTypesInformation).
+  public static Dictionary<int, string> TypeNames() {
+    var res = new Dictionary<int, string>();
+    int len = 1 << 16; IntPtr buf = IntPtr.Zero; int ret;
+    for (int i = 0; i < 8; i++) {
+      buf = Marshal.AllocHGlobal(len);
+      int st = NtQueryObject(IntPtr.Zero, 3, buf, len, out ret);
+      if (st == 0) break;
+      Marshal.FreeHGlobal(buf); buf = IntPtr.Zero; len *= 2;
+    }
+    if (buf == IntPtr.Zero) return res;
+    try {
+      int n = Marshal.ReadInt32(buf);
+      long off = 8;
+      for (int i = 0; i < n; i++) {
+        IntPtr e = new IntPtr(buf.ToInt64() + off);
+        ushort nlen = (ushort)Marshal.ReadInt16(e, 0); ushort nmax = (ushort)Marshal.ReadInt16(e, 2);
+        IntPtr nptr = Marshal.ReadIntPtr(e, 8);
+        string name = nptr == IntPtr.Zero ? "?" : Marshal.PtrToStringUni(nptr, nlen / 2);
+        int idx = Marshal.ReadByte(e, 90);
+        res[idx] = name;
+        off += 104 + ((nmax + 7) & ~7);
+      }
+    } finally { Marshal.FreeHGlobal(buf); }
+    return res;
+  }
+
+  // Handles of one process: handle value -> type index.
+  public static Dictionary<ulong, int> Handles(uint pid) {
+    var res = new Dictionary<ulong, int>();
+    int len = 1 << 22; IntPtr buf = IntPtr.Zero; int ret;
+    for (int i = 0; i < 10; i++) {
+      buf = Marshal.AllocHGlobal(len);
+      int st = NtQuerySystemInformation(64, buf, len, out ret);
+      if (st == 0) break;
+      Marshal.FreeHGlobal(buf); buf = IntPtr.Zero; len = Math.Max(len * 2, ret + 65536);
+    }
+    if (buf == IntPtr.Zero) return res;
+    try {
+      long n = Marshal.ReadInt64(buf);
+      for (long i = 0; i < n; i++) {
+        IntPtr e = new IntPtr(buf.ToInt64() + 16 + i * 40);
+        if ((ulong)Marshal.ReadInt64(e, 8) != pid) continue;
+        res[(ulong)Marshal.ReadInt64(e, 16)] = (ushort)Marshal.ReadInt16(e, 30);
+      }
+    } finally { Marshal.FreeHGlobal(buf); }
+    return res;
+  }
+
+  // Name of one handle of another process (types where a name query cannot hang).
+  public static string HandleName(uint pid, ulong hv) {
+    IntPtr p = OpenProcess(0x0040, false, pid); // PROCESS_DUP_HANDLE
+    if (p == IntPtr.Zero) return "(no dup access)";
+    try {
+      IntPtr d;
+      if (!DuplicateHandle(p, new IntPtr((long)hv), GetCurrentProcess(), out d, 0, false, 2)) return "(dup failed)";
+      try {
+        uint xp = GetProcessId(d);
+        if (xp != 0) { uint code; GetExitCodeProcess(d, out code); return "process pid=" + xp + (code == 259 ? " running" : " exited(" + code + ")"); }
+        uint xt = GetThreadId(d);
+        if (xt != 0) { return "thread tid=" + xt + " of pid " + GetProcessIdOfThread(d); }
+        IntPtr buf = Marshal.AllocHGlobal(4096); int ret;
+        try {
+          if (NtQueryObject(d, 1, buf, 4096, out ret) != 0) return "(name query failed)";
+          ushort l = (ushort)Marshal.ReadInt16(buf, 0); IntPtr s = Marshal.ReadIntPtr(buf, 8);
+          return s == IntPtr.Zero ? "" : Marshal.PtrToStringUni(s, l / 2);
+        } finally { Marshal.FreeHGlobal(buf); }
+      } finally { CloseHandle(d); }
+    } finally { CloseHandle(p); }
+  }
   public class Proc { public uint Pid; public uint Parent; public string Name; public uint Threads; }
   public static List<Proc> All() {
     var list = new List<Proc>();
@@ -138,6 +218,7 @@ $app = Start-Process -FilePath $exePath -PassThru
 $root = [uint32]$app.Id
 Start-Sleep -Seconds 10
 
+function TypeName([int]$i) { $n = $null; if ($typeNames.TryGetValue($i, [ref]$n)) { $n } else { "type$i" } }
 function Snap([int]$cycle) {
   $tree = [Wc]::Tree($root)
   $s = [Wc]::Sample($root)
@@ -151,8 +232,12 @@ function Snap([int]$cycle) {
   $heapSet = [System.Collections.Generic.HashSet[uint64]]::new(); foreach ($hh in $heaps) { [void]$heapSet.Add($hh) }
   $heapCommit = 0L; $other = 0L
   foreach ($k in $commit.Keys) { if ($heapSet.Contains($k)) { $heapCommit += $commit[$k] } else { $other += $commit[$k] } }
+  $hmap = [Wc]::Handles($root)
+  $byType = @{}
+  foreach ($k in $hmap.Keys) { $tn = TypeName $hmap[$k]; $byType[$tn] = 1 + $(if ($byType.ContainsKey($tn)) { $byType[$tn] } else { 0 }) }
   [pscustomobject]@{
     cycle = $cycle
+    seconds = [Math]::Round($clock.Elapsed.TotalSeconds)
     tree_procs = $tree.Count
     tree_private_bytes_mb = [Math]::Round($sumPb / $MB, 3)
     tree_private_ws_mb = [Math]::Round($sumWs / $MB, 3)
@@ -172,11 +257,21 @@ function Snap([int]$cycle) {
     _commit = $commit
     _modules = @($gp.Modules | ForEach-Object { $_.ModuleName })
     _heaps = $heaps
+    _hmap = $hmap
+    _bytype = $byType
   }
 }
 
+$typeNames = [Wc]::TypeNames()
+Write-Host "object types known: $($typeNames.Count)"
+$clock = [Diagnostics.Stopwatch]::StartNew()
 $rows = [System.Collections.Generic.List[object]]::new()
-$rows.Add((Snap 0))
+# Idle control: the same app, no window, for $IdleControlSeconds (snapshots every 20 s).
+$idleRows = [System.Collections.Generic.List[object]]::new()
+$idleRows.Add((Snap 0))
+while ($clock.Elapsed.TotalSeconds -lt $IdleControlSeconds) { Start-Sleep -Seconds 20; $idleRows.Add((Snap 0)) }
+foreach ($r in $idleRows) { Write-Host ("idle t={0,4}s: root PB {1,7} MB, handles {2}, threads {3}" -f $r.seconds, $r.root_private_bytes_mb, $r.root_handles, $r.root_threads) }
+$rows.Add($idleRows[$idleRows.Count - 1])
 Write-Host "cycle 0 (idle, before any window): $($rows[0] | Select-Object * -ExcludeProperty _* | ConvertTo-Json -Compress)"
 for ($c = 1; $c -le $Cycles; $c++) {
   $second = Start-Process -FilePath $exePath -ArgumentList '--open-window' -PassThru
@@ -208,7 +303,7 @@ for ($c = 1; $c -le $Cycles; $c++) {
   Write-Host ("cycle {0,2}: tree PB {1,7} MB, WS {2,6}; root PB {3,7}, handles {4}, threads {5}, gdi {6}, user {7}, modules {8}, heaps {9}, heapCommit {10}, otherCommit {11}, bases {12}" -f $c, $r.tree_private_bytes_mb, $r.tree_private_ws_mb, $r.root_private_bytes_mb, $r.root_handles, $r.root_threads, $r.gdi, $r.user, $r.modules, $r.heaps, $r.heap_commit_mb, $r.other_private_commit_mb, $r.alloc_bases)
 }
 
-$cols = 'cycle', 'tree_procs', 'tree_private_bytes_mb', 'tree_private_ws_mb', 'root_private_bytes_mb', 'root_private_ws_mb', 'root_handles', 'root_threads', 'tree_threads', 'gdi', 'user', 'modules', 'heaps', 'heap_commit_mb', 'other_private_commit_mb', 'private_regions', 'alloc_bases'
+$cols = 'cycle', 'seconds', 'tree_procs', 'tree_private_bytes_mb', 'tree_private_ws_mb', 'root_private_bytes_mb', 'root_private_ws_mb', 'root_handles', 'root_threads', 'tree_threads', 'gdi', 'user', 'modules', 'heaps', 'heap_commit_mb', 'other_private_commit_mb', 'private_regions', 'alloc_bases'
 $rows | Select-Object $cols | Export-Csv -NoTypeInformation -Path $Csv
 
 # Where did committed private memory grow (cycle 1 -> last, and 10 -> last)?
@@ -231,9 +326,26 @@ function Diff($a, $b, [string]$name) {
   $d.Add("modules removed: $((@($a._modules | Where-Object { -not $mb.Contains($_) })) -join ', ')")
   $d.Add("heaps: $($a._heaps.Count) -> $($b._heaps.Count)")
 }
-Diff $rows[0] $rows[$rows.Count - 1] "idle(0) -> cycle $Cycles"
-Diff $rows[1] $rows[$rows.Count - 1] "cycle 1 -> cycle $Cycles"
-if ($rows.Count -gt 21) { Diff $rows[20] $rows[$rows.Count - 1] "cycle 20 -> cycle $Cycles" }
+$last = $rows[$rows.Count - 1]
+Diff ($rows[0]) ($last) "idle(0) -> cycle $Cycles"
+Diff ($rows[1]) ($last) "cycle 1 -> cycle $Cycles"
+if ($rows.Count -gt 21) { Diff ($rows[20]) ($last) "cycle 20 -> cycle $Cycles" }
+# Handles by type per cycle, and the handles that appeared between cycle 1 and the last.
+$types = @($rows | ForEach-Object { $_._bytype.Keys } | Sort-Object -Unique)
+$d.Add('== Handles by type (idle, cycle 1, 10, 20, 30, 40, last) ==')
+$pick = @(0, 1, 10, 20, 30, 40, ($rows.Count - 1)) | Where-Object { $_ -lt $rows.Count }
+foreach ($t in $types) {
+  $vals = foreach ($i in $pick) { $v = $rows[$i]._bytype[$t]; if ($v) { $v } else { 0 } }
+  $d.Add(("{0,-28} {1}" -f $t, ($vals -join ' ')))
+}
+$new = @($last._hmap.Keys | Where-Object { -not $rows[1]._hmap.ContainsKey($_) })
+$d.Add("== Handles present after cycle $Cycles but not after cycle 1: $($new.Count) ==")
+$nameable = @('Key', 'Event', 'Semaphore', 'Mutant', 'Section', 'Directory', 'ALPC Port', 'Token', 'Process', 'Thread', 'Desktop', 'WindowStation', 'IoCompletion', 'TpWorkerFactory', 'WaitCompletionPacket', 'Timer', 'IRTimer', 'EtwRegistration')
+foreach ($hv in ($new | Sort-Object)) {
+  $tn = TypeName $last._hmap[$hv]
+  $nm = if ($nameable -contains $tn) { [Wc]::HandleName($root, $hv) } else { '(not queried)' }
+  $d.Add(('0x{0:X} {1} {2}' -f $hv, $tn, $nm))
+}
 $d.Add("modules at end: $($rows[$rows.Count - 1]._modules -join ', ')")
 $d | Set-Content -Encoding utf8 $Details
 $d | ForEach-Object { Write-Host $_ }
