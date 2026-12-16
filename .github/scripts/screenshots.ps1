@@ -14,8 +14,9 @@
 
   Each picture is checked, so a green run proves it shows the drawn UI in its
   theme (not a blank or black window): the most common colour must be the
-  theme's --bg and the theme's --accent must appear, both read from
-  ui/src/theme/themes.css; and it must hold more than 40 distinct colours.
+  theme's --bg or --surface (cards cover most of some views) and the theme's
+  --accent must appear, all read from ui/src/theme/themes.css; and it must
+  hold more than 40 distinct colours.
 
 .PARAMETER Exe  Path to the ui-demo exe.
 .PARAMETER Out  Folder for the PNG files.
@@ -106,17 +107,24 @@ try {
   foreach ($theme in 'toad', 'asop') {
     Set-Content -Encoding utf8 -Path $settings -Value ('{"schema_version":1,"theme":"' + $theme + '"}')
     foreach ($view in $views) {
-      $p = Start-Process -FilePath $exePath -ArgumentList '--open-window', "--demo-view=$view" -PassThru
+      # Up to 3 tries: a start right after the previous instance ended can
+      # still find its single-instance lock, forward to it and exit.
       $h = [IntPtr]::Zero
-      $deadline = (Get-Date).AddSeconds(90)
-      while ($h -eq [IntPtr]::Zero -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 250
-        $h = [Shot]::Find('ASOP Player')
+      for ($try = 1; $try -le 3 -and $h -eq [IntPtr]::Zero; $try++) {
+        Start-Sleep -Seconds 1
+        $null = Start-Process -FilePath $exePath -ArgumentList '--open-window', "--demo-view=$view" -PassThru
+        $deadline = (Get-Date).AddSeconds(45)
+        while ($h -eq [IntPtr]::Zero -and (Get-Date) -lt $deadline) {
+          Start-Sleep -Milliseconds 250
+          $h = [Shot]::Find('ASOP Player')
+        }
+        if ($h -eq [IntPtr]::Zero) {
+          Write-Host "no window for $theme/$view (try $try)"
+          Stop-App
+        }
       }
       if ($h -eq [IntPtr]::Zero) {
-        Write-Host "no window for $theme/$view"
         $failed += "$theme/$view"
-        Stop-App
         continue
       }
       Start-Sleep -Seconds 4
@@ -131,11 +139,12 @@ try {
       $file = Join-Path $Out "$theme-$view.png"
       $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
       $bg = ThemeVar $theme 'bg'
+      $surface = ThemeVar $theme 'surface'
       $accent = ThemeVar $theme 'accent'
       $st = Stats $bmp $accent
       $g.Dispose(); $bmp.Dispose()
-      $ok = ($st.Top -eq $bg) -and ($st.Accent -gt 0) -and ($st.Distinct -gt 40)
-      Write-Host ("saved {0} ({1}x{2}); most common #{3} (theme bg #{4}), accent #{5} pixels sampled: {6}, distinct colours: {7} -> {8}" -f $file, $w, $hgt, $st.Top, $bg, $accent, $st.Accent, $st.Distinct, $(if ($ok) { 'ok' } else { 'FAIL' }))
+      $ok = ($st.Top -eq $bg -or $st.Top -eq $surface) -and ($st.Accent -gt 0) -and ($st.Distinct -gt 40)
+      Write-Host ("saved {0} ({1}x{2}); most common #{3} (theme bg #{4} / surface #{9}), accent #{5} pixels sampled: {6}, distinct colours: {7} -> {8}" -f $file, $w, $hgt, $st.Top, $bg, $accent, $st.Accent, $st.Distinct, $(if ($ok) { 'ok' } else { 'FAIL' }), $surface)
       if (-not $ok) { $failed += "$theme/$view (picture check)" }
       Stop-App
     }
