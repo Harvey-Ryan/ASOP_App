@@ -1,8 +1,9 @@
-// Settings: per-area alert switches, Show as Offline, theme.
-import { el } from "../dom";
+// Settings: per-area alert switches, Show as Offline, theme, reset to
+// defaults and remove from this PC.
+import { button, el } from "../dom";
 import * as ipc from "../ipc";
 import { defineView, notice, section, type Ctx } from "../kit";
-import { THEMES } from "../../theme/themes";
+import { DEFAULT_THEME, THEMES } from "../../theme/themes";
 
 interface SettingsData {
   alerts: ipc.Alerts | null;
@@ -35,6 +36,79 @@ function toggle(id: string, label: string, help: string | null, on: boolean, cha
     ).finally(() => (sw.disabled = false));
   });
   return el("div", { cls: "setting" }, el("div", {}, lab, help ? el("p", { cls: "meta" }, help) : null), out, sw);
+}
+
+/**
+ * Two-step button for a reset or removal: the first press asks, the second
+ * (danger style) does it, Cancel puts it back.
+ */
+function dangerConfirm(ctx: Ctx, key: string, label: string, question: string, yesLabel: string, action: () => Promise<ipc.Done>): HTMLElement {
+  const box = el("span", { cls: "confirm" });
+  const start = (): void => {
+    const first = button(label, ask, "btn", { "data-key": key });
+    if (ctx.busy(key)) {
+      first.disabled = true;
+      first.setAttribute("aria-busy", "true");
+    }
+    box.replaceChildren(first);
+  };
+  const ask = (): void => {
+    const yes = button(yesLabel, () => ctx.run(key, action), "btn btn-danger", { "data-key": key });
+    const no = button("Cancel", () => {
+      start();
+      (box.firstElementChild as HTMLElement | null)?.focus();
+    });
+    box.replaceChildren(el("span", { cls: "confirm-q" }, question), yes, no);
+    no.focus();
+  };
+  start();
+  return box;
+}
+
+function resetAndRemove(ctx: Ctx): HTMLElement {
+  const reset = dangerConfirm(
+    ctx,
+    "reset",
+    "Reset to defaults",
+    "Put every setting back as it was on first start?",
+    "Reset",
+    async () => {
+      const done = await ipc.resetSettings();
+      ctx.chooseTheme(DEFAULT_THEME);
+      return done;
+    },
+  );
+  const remove = dangerConfirm(
+    ctx,
+    "remove",
+    "Remove from this PC",
+    "Sign out and delete all ASOP Player data from this PC, then close the app?",
+    "Remove and close",
+    () => ipc.removeAppData(),
+  );
+  return el(
+    "div",
+    { cls: "card settings-list" },
+    el(
+      "div",
+      { cls: "setting setting-wrap" },
+      el("div", {}, el("p", {}, "Reset to defaults"), el("p", { cls: "meta" }, "Theme, alert switches, selected server, game folder and Show me as offline go back to their defaults. You stay signed in.")),
+      reset,
+    ),
+    ctx.result("reset"),
+    el(
+      "div",
+      { cls: "setting setting-wrap" },
+      el(
+        "div",
+        {},
+        el("p", {}, "Remove from this PC"),
+        el("p", { cls: "meta" }, "Signs you out of ASOP and deletes your settings, saved sign-in, window data and notification entries, then closes the app. Delete asop-player.exe afterwards to finish uninstalling."),
+      ),
+      remove,
+    ),
+    ctx.result("remove"),
+  );
 }
 
 function render(d: SettingsData, ctx: Ctx): Node {
@@ -91,6 +165,7 @@ function render(d: SettingsData, ctx: Ctx): Node {
     ),
     section("Presence", null, presence),
     section("Theme", null, grid),
+    section("Reset and remove", null, resetAndRemove(ctx)),
   );
 }
 

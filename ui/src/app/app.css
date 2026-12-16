@@ -680,6 +680,16 @@ p {
   flex: 1;
 }
 
+/* Reset and remove: the description keeps its width; a confirm question
+   wraps onto its own line instead of squeezing it. */
+.setting-wrap {
+  flex-wrap: wrap;
+}
+
+.setting-wrap > div {
+  flex: 1 1 320px;
+}
+
 .setting + .setting {
   border-top: 1px solid var(--border);
 }
