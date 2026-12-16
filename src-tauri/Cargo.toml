@@ -19,3 +19,7 @@ tauri-plugin-single-instance = "=2.5.5"
 default = ["custom-protocol"]
 # Serve the bundled ui/dist. Build with --no-default-features to use the Vite dev server.
 custom-protocol = ["tauri/custom-protocol"]
+# CI screenshots only: views answered from the pinned contract examples,
+# shown as signed in. Never part of a shipped build (the workflow checks the
+# release exe for the demo marker).
+ui-demo = ["asop-core/demo"]

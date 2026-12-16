@@ -45,6 +45,112 @@ pub struct Settings {
     pub game_path: Option<String>,
     /// Never show this player as in game on ASOP (default off).
     pub show_as_offline: bool,
+    /// The ASOP server the main window shows (a plain id, see
+    /// [`plain_id`]), or `None` for "the first one". Added in schema 1 with a
+    /// default, so older files load.
+    pub selected_guild: Option<String>,
+    /// Which areas may alert (toasts, banner). Areas themselves are always
+    /// on while signed in; this only says whether they alert. Added in
+    /// schema 1 with defaults, so older files load.
+    pub alerts: Alerts,
+}
+
+/// The ASOP areas, each with its own alert switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Area {
+    /// Events and sign-ups.
+    Events,
+    /// Crew Board jobs.
+    Jobs,
+    /// Market trades.
+    Market,
+    /// Loot sessions and picks.
+    Loot,
+    /// Roles.
+    Roles,
+    /// Org notices.
+    Notices,
+}
+
+impl Area {
+    /// Every area, in the order the UI lists them.
+    pub const ALL: [Area; 6] = [Area::Events, Area::Jobs, Area::Market, Area::Loot, Area::Roles, Area::Notices];
+
+    /// The wire name (`"events"`, ...).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Events => "events",
+            Self::Jobs => "jobs",
+            Self::Market => "market",
+            Self::Loot => "loot",
+            Self::Roles => "roles",
+            Self::Notices => "notices",
+        }
+    }
+
+    /// Parse a wire name; anything else is `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.as_str() == s)
+    }
+}
+
+/// Per-area alert switches. Defaults (product spec): events and org notices
+/// on, the rest off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Alerts {
+    /// Events and sign-ups.
+    pub events: bool,
+    /// Crew Board jobs.
+    pub jobs: bool,
+    /// Market trades.
+    pub market: bool,
+    /// Loot.
+    pub loot: bool,
+    /// Roles.
+    pub roles: bool,
+    /// Org notices.
+    pub notices: bool,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self { events: true, jobs: false, market: false, loot: false, roles: false, notices: true }
+    }
+}
+
+impl Alerts {
+    /// The switch for `area`.
+    pub fn get(&self, area: Area) -> bool {
+        match area {
+            Area::Events => self.events,
+            Area::Jobs => self.jobs,
+            Area::Market => self.market,
+            Area::Loot => self.loot,
+            Area::Roles => self.roles,
+            Area::Notices => self.notices,
+        }
+    }
+
+    /// Set the switch for `area`.
+    pub fn set(&mut self, area: Area, on: bool) {
+        let slot = match area {
+            Area::Events => &mut self.events,
+            Area::Jobs => &mut self.jobs,
+            Area::Market => &mut self.market,
+            Area::Loot => &mut self.loot,
+            Area::Roles => &mut self.roles,
+            Area::Notices => &mut self.notices,
+        };
+        *slot = on;
+    }
+}
+
+/// Whether `s` is a plain ASOP id (`[A-Za-z0-9_-]`, 1-64 characters): the
+/// only ids the app accepts from the UI or stores.
+pub fn plain_id(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// Longest accepted [`Settings::game_path`].
@@ -52,7 +158,14 @@ pub const MAX_GAME_PATH: usize = 1024;
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { schema_version: SCHEMA_VERSION, theme: DEFAULT_THEME.to_owned(), game_path: None, show_as_offline: false }
+        Self {
+            schema_version: SCHEMA_VERSION,
+            theme: DEFAULT_THEME.to_owned(),
+            game_path: None,
+            show_as_offline: false,
+            selected_guild: None,
+            alerts: Alerts::default(),
+        }
     }
 }
 
@@ -69,6 +182,18 @@ impl Settings {
         }
         self.theme = id.to_owned();
         Ok(())
+    }
+
+    /// Select an ASOP server (or clear the choice). Ids that are not plain
+    /// are refused and leave the setting unchanged.
+    pub fn set_selected_guild(&mut self, id: Option<&str>) -> Result<(), SettingsError> {
+        match id {
+            Some(g) if !plain_id(g) => Err(SettingsError::BadId),
+            _ => {
+                self.selected_guild = id.map(str::to_owned);
+                Ok(())
+            }
+        }
     }
 
     /// Set or clear the manual game path. Bad paths are refused.
@@ -105,6 +230,8 @@ pub enum SettingsError {
     UnknownTheme(String),
     /// Game path is not an absolute path of sane length.
     BadGamePath,
+    /// A server id is not a plain id.
+    BadId,
 }
 
 impl fmt::Display for SettingsError {
@@ -113,6 +240,7 @@ impl fmt::Display for SettingsError {
             Self::Io(e) => write!(f, "settings I/O error: {e}"),
             Self::UnknownTheme(t) => write!(f, "unknown theme '{t}'"),
             Self::BadGamePath => f.write_str("game folder must be a full path"),
+            Self::BadId => f.write_str("invalid server id"),
         }
     }
 }
@@ -178,6 +306,10 @@ impl SettingsStore {
             s.game_path = None;
             reset = true;
         }
+        if s.selected_guild.as_deref().is_some_and(|g| !plain_id(g)) {
+            s.selected_guild = None;
+            reset = true;
+        }
         (s, reset.then_some(Recovery::ValuesReset))
     }
 
@@ -193,6 +325,9 @@ impl SettingsStore {
         }
         if settings.game_path.as_deref().is_some_and(|p| !game_path_ok(p)) {
             return Err(SettingsError::BadGamePath);
+        }
+        if settings.selected_guild.as_deref().is_some_and(|g| !plain_id(g)) {
+            return Err(SettingsError::BadId);
         }
         fs::create_dir_all(&self.dir)?;
         let mut doc = settings.clone();
@@ -375,6 +510,51 @@ mod tests {
         let mut c = Settings::default();
         c.set_game_path(None).unwrap();
         assert_eq!(c.game_path, None);
+    }
+
+    #[test]
+    fn selected_guild_and_alert_switches() {
+        let (_d, st) = store();
+        // Older files (no new fields) load with the spec's defaults.
+        fs::write(st.path(), r#"{"schema_version":1,"theme":"rsi"}"#).unwrap();
+        let (s, rec) = st.load();
+        assert_eq!(rec, None);
+        assert_eq!(s.selected_guild, None);
+        let on: Vec<Area> = Area::ALL.into_iter().filter(|a| s.alerts.get(*a)).collect();
+        assert_eq!(on, [Area::Events, Area::Notices], "defaults: events and org notices on, the rest off");
+        // A partial alerts object keeps defaults for the missing areas.
+        fs::write(st.path(), r#"{"schema_version":1,"alerts":{"loot":true,"events":false}}"#).unwrap();
+        let (s, _) = st.load();
+        assert!(s.alerts.loot && !s.alerts.events && s.alerts.notices && !s.alerts.jobs);
+        // Round trip every switch.
+        let mut s = Settings::default();
+        s.set_selected_guild(Some("1100000000000000919")).unwrap();
+        for a in Area::ALL {
+            s.alerts.set(a, !s.alerts.get(a));
+        }
+        st.save(&s).unwrap();
+        assert_eq!(st.load(), (s.clone(), None));
+        let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(st.path()).unwrap()).unwrap();
+        assert_eq!(v["alerts"], serde_json::json!({"events":false,"jobs":true,"market":true,"loot":true,"roles":true,"notices":false}));
+        // Bad ids refused, and reset on load.
+        for bad in ["", "../x", "a/b", "a b", "a%2f", &"a".repeat(65)] {
+            assert!(matches!(s.clone().set_selected_guild(Some(bad)), Err(SettingsError::BadId)), "{bad:?}");
+            let doc = serde_json::json!({"schema_version":1,"selected_guild":bad});
+            fs::write(st.path(), doc.to_string()).unwrap();
+            assert_eq!(st.load(), (Settings::default(), Some(Recovery::ValuesReset)), "{bad:?}");
+            let raw = Settings { selected_guild: Some(bad.to_owned()), ..Settings::default() };
+            assert!(matches!(st.save(&raw), Err(SettingsError::BadId)));
+        }
+        s.set_selected_guild(None).unwrap();
+        assert_eq!(s.selected_guild, None);
+        // Area names.
+        for a in Area::ALL {
+            assert_eq!(Area::parse(a.as_str()), Some(a));
+            assert_eq!(serde_json::to_value(a).unwrap(), a.as_str());
+        }
+        for bad in ["", "Events", "sos", "events ", "all"] {
+            assert_eq!(Area::parse(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

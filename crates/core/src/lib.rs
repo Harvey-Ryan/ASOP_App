@@ -30,6 +30,9 @@ pub mod session;
 pub mod settings;
 pub mod stream;
 pub mod update;
+pub mod views;
+#[cfg(feature = "demo")]
+pub mod demo;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod winsys;

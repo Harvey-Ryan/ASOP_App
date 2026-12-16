@@ -61,7 +61,7 @@ struct Inner {
     live: Arc<AtomicUsize>,
     state: Mutex<State>,
     /// Told of every status change (never with the state lock held).
-    on_status: Mutex<Option<StatusFn>>,
+    on_status: Mutex<Vec<StatusFn>>,
     /// Runs at the start of [`Session::sign_out`], while the token still works
     /// (presence uses it to say "offline").
     before_sign_out: Mutex<Option<BeforeSignOutFn>>,
@@ -86,10 +86,12 @@ impl Inner {
 
     /// Tell the status listener (call without the state lock).
     fn notify(&self) {
-        let f = self.on_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(f) = f {
+        let fs = self.on_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !fs.is_empty() {
             let st = self.lock().status.clone();
-            f(&st);
+            for f in fs {
+                f(&st);
+            }
         }
     }
 
@@ -181,7 +183,7 @@ impl Session {
                     signin: None,
                     stream: None,
                 }),
-                on_status: Mutex::new(None),
+                on_status: Mutex::new(Vec::new()),
                 before_sign_out: Mutex::new(None),
             }),
         }
@@ -215,9 +217,12 @@ impl Session {
 
     /// Be told of every status change (sign-in done, sign-out, signed out by
     /// ASOP). Called on whichever thread made the change, never with the
-    /// session's lock held. One listener; a second call replaces the first.
-    pub fn set_status_listener(&self, f: impl Fn(&AuthStatus) + Send + Sync + 'static) {
-        *self.inner.on_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+    /// session's lock held. Listeners add up (presence, the main window's
+    /// push); each is told in the order it was added. Listeners must not
+    /// hold the session itself strongly (use a weak reference), or the
+    /// session is never freed.
+    pub fn add_status_listener(&self, f: impl Fn(&AuthStatus) + Send + Sync + 'static) {
+        self.inner.on_status.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::new(f));
     }
 
     /// Run `f` at the start of every [`Session::sign_out`], while the token
@@ -516,6 +521,22 @@ mod tests {
         s.restore().unwrap();
         assert_eq!(s.status(), AuthStatus::SignedOut { reason: None });
         assert_eq!(s.live_threads(), 0);
+    }
+
+    #[test]
+    fn every_status_listener_is_told() {
+        let mock = MockServer::start(vec![Reply::json(200, START)]);
+        mock.set_fallback(Reply::json(428, PENDING));
+        let store = Shared::default();
+        let (s, _) = session(&mock, &store);
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        for who in ["a", "b"] {
+            let seen = seen.clone();
+            s.add_status_listener(move |st| seen.lock().unwrap().push(format!("{who}:{}", serde_json::to_value(st).unwrap()["state"])));
+        }
+        s.sign_in_start().unwrap();
+        s.sign_out().unwrap();
+        assert_eq!(*seen.lock().unwrap(), [r#"a:"signedOut""#, r#"b:"signedOut""#]);
     }
 
     #[test]

@@ -57,8 +57,14 @@ jobs:
         working-directory: ui
         run: npm run build
 
+      - name: UI bundle check (colours from themes.css only, text >= 13 px, sizes)
+        run: python -I scripts/guardrails/check_ui.py --dist
+
       - name: cargo test --workspace
         run: cargo test --workspace --locked
+
+      - name: cargo test asop-core --features demo (CI screenshot data)
+        run: cargo test -p asop-core --locked --features demo demo::
 
       - name: Cache cargo-deny
         id: deny-cache
@@ -102,4 +108,38 @@ jobs:
           name: asop-player-exe
           path: target/release/asop-player.exe
           if-no-files-found: error
+          retention-days: 14
+
+      # Everything below is for screenshots only and runs after the shipped
+      # exe was measured and uploaded. The ui-demo build overwrites
+      # target/release/asop-player.exe; it is never uploaded as the app.
+      - name: Release exe holds no demo data
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes("target/release/asop-player.exe")
+          $text = [Text.Encoding]::ASCII.GetString($bytes)
+          if ($text.Contains("ASOP-DEMO-DATA-NOT-FOR-RELEASE")) { throw "release exe contains the demo marker" }
+          "release exe: no demo marker (ok)"
+
+      - name: Demo build (CI screenshots only, feature ui-demo)
+        run: cargo build --release --locked -p asop-player --features ui-demo
+
+      - name: Demo exe holds the demo marker (positive control)
+        shell: pwsh
+        run: |
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("target/release/asop-player.exe"))
+          if (-not $text.Contains("ASOP-DEMO-DATA-NOT-FOR-RELEASE")) { throw "demo exe lacks the marker: the release check proves nothing" }
+          "demo exe: marker present (ok)"
+
+      - name: Screenshots of every view (Toad Uplink and ASOP themes)
+        shell: pwsh
+        run: ./.github/scripts/screenshots.ps1 -Exe target/release/asop-player.exe -Out screenshots
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-screenshots
+          path: screenshots/*.png
+          if-no-files-found: warn
           retention-days: 14

@@ -18,6 +18,8 @@
   --state-warn: #f2b134;
   --state-danger: #ff3b30;
   --state-info: #5aa9ff;
+  /* Text on a filled state colour (badges); same in every theme. */
+  --on-state: #06121f;
 
   --font-ui: "Segoe UI Variable Text", "Segoe UI", "Inter", sans-serif;
   --radius-sm: 6px;
