@@ -616,9 +616,14 @@ p {
 
 /* ── SOS and party ──────────────────────────────────────────────────────── */
 .btn-danger {
-  color: var(--on-state);
-  background: var(--state-danger);
-  border-color: var(--state-danger);
+  color: var(--on-danger-fill);
+  background: var(--danger-fill);
+  border-color: var(--danger-edge);
+}
+
+.btn-danger:hover {
+  background: var(--danger-fill-hover);
+  border-color: var(--on-danger-fill);
 }
 
 .card-alert {

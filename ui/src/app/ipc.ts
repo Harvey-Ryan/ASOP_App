@@ -250,6 +250,22 @@ export interface NoticesView {
 export const rolesList = () => call<RolesView>("roles_list");
 export const noticesList = () => call<NoticesView>("notices_list");
 
+/** A player in game now (no Discord id). */
+export interface PlayerItem {
+  name: string;
+  rsiHandle: string | null;
+  since: string | null;
+}
+export interface PlayersView {
+  serverNow: string;
+  serversUnavailable: boolean;
+  /** Off = this player chose "Show me as offline". */
+  meSharing: boolean;
+  players: PlayerItem[];
+  more: number;
+}
+export const playersList = () => call<PlayersView>("players_list");
+
 // ── SOS ──────────────────────────────────────────────────────────────────────
 
 /** "on", or "off" (not switched on for this ASOP yet), or "scope" (sign in again). */
