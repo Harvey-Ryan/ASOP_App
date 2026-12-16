@@ -30,3 +30,9 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_IO",
     "Win32_System_Threading",
 ] }
+
+[features]
+# CI screenshots only: `views::Source` answered from the pinned contract
+# examples (crate `demo` module). Never enabled in the shipped build; the
+# Windows workflow checks the release exe holds no demo marker.
+demo = []

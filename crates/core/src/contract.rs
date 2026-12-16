@@ -315,6 +315,12 @@ pub struct Guild {
     pub can_view_blueprints: bool,
     /// The person shares blueprints there.
     pub sharing: bool,
+    /// The person's server profile name there. NOT in the pinned contract
+    /// (1.79.0) yet: ASOP is adding it as an optional field, so it is read
+    /// when present and `None` otherwise. Shown as "nickname, else Discord
+    /// username".
+    #[serde(default)]
+    pub nickname: Option<String>,
 }
 
 // ── Alerts ───────────────────────────────────────────────────────────────────

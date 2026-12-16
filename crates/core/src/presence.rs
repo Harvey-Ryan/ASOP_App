@@ -215,7 +215,7 @@ impl Presence {
             }),
         };
         let weak = Arc::downgrade(&p.inner);
-        session.set_status_listener(move |_| {
+        session.add_status_listener(move |_| {
             if let Some(i) = weak.upgrade() {
                 let signed_in = i.session.is_signed_in();
                 let mut st = i.lock();

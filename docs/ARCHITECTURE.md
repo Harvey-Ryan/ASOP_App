@@ -76,6 +76,27 @@ subscribe to core services. A module that is switched off holds nothing.
   maintainer's OK.
 - **Installer code signing:** deferred. Update manifests are still signed.
 
+## Main window and its IPC (Phase 1c)
+
+- The UI (`ui/src/app`) calls only the commands in
+  `src-tauri/capabilities/main.json`. ASOP data goes through
+  `crates/core/src/views.rs`: every id from the UI is checked there (plain id,
+  1-64 of `[A-Za-z0-9_-]`; role keys 1-64 printable characters) before a
+  request is built, and answers are re-shaped to what the window shows: no
+  token, no Discord user ids, no links. Lists are filtered to the selected
+  server (`selected_guild` in settings).
+- No polling: a view fetches when it opens. The app pushes "fetch again"
+  (alert-stream notices) and "sign-in changed" over one Tauri channel that
+  the window opens; it is dropped when the window is destroyed. Fetched data
+  lives only in the web view's memory.
+- Alert switches (`alerts` in settings, one per area) only say whether an
+  area alerts; areas are always on while signed in.
+- `ui-demo` (cargo feature) answers the views from the pinned contract
+  examples. It exists for CI screenshots only; the Windows workflow checks
+  that the release exe does not contain the demo marker.
+- `scripts/guardrails/check_ui.py`: colours only from `themes.css`, text at
+  least 13 px, and the built bundle holds no other colour.
+
 ## Themes
 
 `ui/src/theme/themes.css` holds every colour. Themes: Toad Uplink (default),

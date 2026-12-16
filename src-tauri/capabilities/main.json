@@ -1,7 +1,35 @@
 {
   "identifier": "main",
-  "description": "Main window: read and set the UI theme; ASOP sign-in status, start and sign-out; presence settings (read, show as offline). No core plugins, no shell, fs or http.",
+  "description": "Main window: read and set the UI theme; ASOP sign-in status, start and sign-out; presence settings (read, show as offline); ASOP views: server list and selection, events (sign up, withdraw, waitlist), jobs (take, leave), trades, loot (pick), roles, org notices, alert switches, and one update channel. No core plugins, no shell, fs or http.",
   "local": true,
-  "windows": ["main"],
-  "permissions": ["allow-get-theme", "allow-set-theme", "allow-auth-status", "allow-sign-in-start", "allow-sign-out", "allow-get-presence-settings", "allow-set-show-as-offline"]
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-get-theme",
+    "allow-set-theme",
+    "allow-auth-status",
+    "allow-sign-in-start",
+    "allow-sign-out",
+    "allow-get-presence-settings",
+    "allow-set-show-as-offline",
+    "allow-subscribe-updates",
+    "allow-list-guilds",
+    "allow-select-guild",
+    "allow-events-list",
+    "allow-event-rsvp",
+    "allow-event-unrsvp",
+    "allow-event-waitlist-join",
+    "allow-event-waitlist-leave",
+    "allow-jobs-list",
+    "allow-job-take",
+    "allow-job-leave",
+    "allow-trades-list",
+    "allow-loot-list",
+    "allow-loot-pick",
+    "allow-roles-list",
+    "allow-notices-list",
+    "allow-get-alerts",
+    "allow-set-alert"
+  ]
 }

@@ -22,6 +22,17 @@
 //! The UI may call `get_presence_settings` and `set_show_as_offline`. On Quit,
 //! a running game is reported stopped so ASOP drops the "in game" at once.
 //!
+//! ASOP views (core `views`): the UI may list the person's ASOP servers and
+//! select one, read events, jobs, trades, loot, roles and org notices of the
+//! selected server, sign up / withdraw / join or leave a waitlist, take or
+//! leave a job, pick loot, and read or set the per-area alert switches. Every
+//! id from the UI is checked in Rust; answers carry no token, no Discord
+//! user id and no link. Calls run on Tauri's blocking pool. Nothing polls:
+//! the window fetches when a view opens, and the app pushes "fetch again"
+//! (alert-stream notices) and "sign-in changed" over ONE channel the window
+//! opens with `subscribe_updates`. The channel and the server-tag map are
+//! dropped when the window is destroyed.
+//!
 //! Command line:
 //! - `--open-window`: open the main window right away. If an instance is
 //!   already running, that instance opens its window and this one exits.
@@ -33,13 +44,16 @@ use asop_core::auth::{self, SignInPrompt};
 use asop_core::game::{self, Places, Timing};
 use asop_core::presence::{GameServices, PresenceConfig, PresenceStatus};
 use asop_core::session::{AuthStatus, Session};
-use asop_core::settings::{Settings, SettingsStore};
+use asop_core::settings::{Alerts, Area, Settings, SettingsStore};
+use asop_core::views::{self, Done, Filter, Push, Source, UiError, UiResult};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use tauri::ipc::Channel;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const MAIN_WINDOW: &str = "main";
 const OPEN_FLAG: &str = "--open-window";
@@ -47,6 +61,179 @@ const OPEN_FLAG: &str = "--open-window";
 struct AppSettings {
     store: SettingsStore,
     current: Mutex<Settings>,
+}
+
+/// The open main window's update channel, if any. Emptied when the window
+/// is destroyed, so nothing of the web view is held while in the tray.
+#[derive(Clone, Default)]
+struct PushSlot(Arc<Mutex<Option<Channel<Push>>>>);
+
+impl PushSlot {
+    fn send(&self, p: Push) {
+        let ch = self.0.lock().ok().and_then(|g| g.clone());
+        if let Some(ch) = ch {
+            let _ = ch.send(p);
+        }
+    }
+    fn set(&self, ch: Option<Channel<Push>>) {
+        if let Ok(mut g) = self.0.lock() {
+            *g = ch;
+        }
+    }
+}
+
+/// What the ASOP views read from: the signed-in session (or, in the CI-only
+/// `ui-demo` build, the contract examples), plus server tags learned from
+/// the last server list (kept only while the window exists).
+struct Views {
+    src: Arc<dyn Source>,
+    tags: Mutex<HashMap<String, String>>,
+}
+
+/// Run a blocking view call on Tauri's blocking pool.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> UiResult<T> + Send + 'static) -> UiResult<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|_| UiError::failed("The app could not finish that."))?
+}
+
+fn settings_now(settings: &AppSettings) -> UiResult<Settings> {
+    settings.current.lock().map(|s| s.clone()).map_err(|_| UiError::failed("Settings are unavailable."))
+}
+
+fn save_settings(settings: &AppSettings, change: impl FnOnce(&mut Settings) -> UiResult<()>) -> UiResult<Settings> {
+    let mut current = settings.current.lock().map_err(|_| UiError::failed("Settings are unavailable."))?;
+    let mut next = current.clone();
+    change(&mut next)?;
+    settings.store.save(&next).map_err(|_| UiError::failed("Could not save settings."))?;
+    *current = next.clone();
+    Ok(next)
+}
+
+/// The filter for the selected server.
+fn filter(settings: &AppSettings, v: &Views) -> UiResult<Filter> {
+    let g = settings_now(settings)?.selected_guild;
+    let tag = g.as_deref().and_then(|g| v.tags.lock().ok().and_then(|t| t.get(g).cloned()));
+    Ok(Filter { guild: g, tag })
+}
+
+/// The window's update channel: "fetch again" and "sign-in changed".
+#[tauri::command]
+fn subscribe_updates(on_update: Channel<Push>, slot: State<'_, PushSlot>) {
+    slot.set(Some(on_update));
+}
+
+/// The person's ASOP servers, which one is selected, and their name there
+/// (server nickname, else Discord username).
+#[tauri::command]
+async fn list_guilds(settings: State<'_, AppSettings>, v: State<'_, Arc<Views>>) -> UiResult<views::GuildList> {
+    let stored = settings_now(&settings)?.selected_guild;
+    let src = v.src.clone();
+    let list = blocking(move || views::guild_list(src.as_ref(), stored.as_deref())).await?;
+    if let Ok(mut t) = v.tags.lock() {
+        *t = list.guilds.iter().filter_map(|g| g.tag.clone().map(|tag| (g.id.clone(), tag))).collect();
+    }
+    if list.selected != settings_now(&settings)?.selected_guild {
+        let sel = list.selected.clone();
+        save_settings(&settings, |s| s.set_selected_guild(sel.as_deref()).map_err(|_| UiError::invalid()))?;
+    }
+    Ok(list)
+}
+
+/// Select the ASOP server the window shows (a plain id; persisted).
+#[tauri::command]
+fn select_guild(guild_id: String, settings: State<'_, AppSettings>) -> UiResult<()> {
+    save_settings(&settings, |s| s.set_selected_guild(Some(&guild_id)).map_err(|_| UiError::invalid())).map(|_| ())
+}
+
+macro_rules! list_command {
+    ($(#[$doc:meta])* $name:ident, $view:path, $out:ty) => {
+        $(#[$doc])*
+        #[tauri::command]
+        async fn $name(settings: State<'_, AppSettings>, v: State<'_, Arc<Views>>) -> UiResult<$out> {
+            let f = filter(&settings, &v)?;
+            let src = v.src.clone();
+            blocking(move || $view(src.as_ref(), &f)).await
+        }
+    };
+}
+
+list_command!(/// Events of the selected server.
+    events_list, views::events, views::EventsView);
+list_command!(/// Crew Board jobs of the selected server.
+    jobs_list, views::jobs, views::JobsView);
+list_command!(/// Market trades in the selected server.
+    trades_list, views::trades, views::TradesView);
+list_command!(/// Loot sessions, wins and the last session of the selected server.
+    loot_list, views::loot, views::LootView);
+list_command!(/// The person's roles in the selected server.
+    roles_list, views::roles, views::RolesView);
+list_command!(/// Org notices of the selected server.
+    notices_list, views::notices, views::NoticesView);
+
+/// Sign up for an event (`tentative`: maybe), optionally for a role.
+#[tauri::command]
+async fn event_rsvp(guild_id: String, event_id: String, role: Option<String>, tentative: bool, v: State<'_, Arc<Views>>) -> UiResult<Done> {
+    let src = v.src.clone();
+    blocking(move || views::rsvp(src.as_ref(), &guild_id, &event_id, role.as_deref(), tentative)).await
+}
+
+/// Withdraw an event sign-up.
+#[tauri::command]
+async fn event_unrsvp(guild_id: String, event_id: String, v: State<'_, Arc<Views>>) -> UiResult<Done> {
+    let src = v.src.clone();
+    blocking(move || views::unrsvp(src.as_ref(), &guild_id, &event_id)).await
+}
+
+/// Join a role's waitlist.
+#[tauri::command]
+async fn event_waitlist_join(guild_id: String, event_id: String, role: String, v: State<'_, Arc<Views>>) -> UiResult<Done> {
+    let src = v.src.clone();
+    blocking(move || views::waitlist_join(src.as_ref(), &guild_id, &event_id, &role)).await
+}
+
+/// Leave an event's waitlist.
+#[tauri::command]
+async fn event_waitlist_leave(guild_id: String, event_id: String, v: State<'_, Arc<Views>>) -> UiResult<Done> {
+    let src = v.src.clone();
+    blocking(move || views::waitlist_leave(src.as_ref(), &guild_id, &event_id)).await
+}
+
+/// Take a Crew Board job.
+#[tauri::command]
+async fn job_take(guild_id: String, job_id: String, v: State<'_, Arc<Views>>) -> UiResult<Done> {
+    let src = v.src.clone();
+    blocking(move || views::job_take(src.as_ref(), &guild_id, &job_id)).await
+}
+
+/// Leave a Crew Board job's crew.
+#[tauri::command]
+async fn job_leave(guild_id: String, job_id: String, v: State<'_, Arc<Views>>) -> UiResult<Done> {
+    let src = v.src.clone();
+    blocking(move || views::job_leave(src.as_ref(), &guild_id, &job_id)).await
+}
+
+/// Pick an item in a loot session.
+#[tauri::command]
+async fn loot_pick(guild_id: String, session_id: String, item_id: String, v: State<'_, Arc<Views>>) -> UiResult<Done> {
+    let src = v.src.clone();
+    blocking(move || views::loot_pick(src.as_ref(), &guild_id, &session_id, &item_id)).await
+}
+
+/// The per-area alert switches.
+#[tauri::command]
+fn get_alerts(settings: State<'_, AppSettings>) -> UiResult<Alerts> {
+    Ok(settings_now(&settings)?.alerts)
+}
+
+/// Switch one area's alerts on or off (`area`: events, jobs, market, loot,
+/// roles, notices). Returns every switch.
+#[tauri::command]
+fn set_alert(area: String, on: bool, settings: State<'_, AppSettings>) -> UiResult<Alerts> {
+    let a = Area::parse(&area).ok_or_else(UiError::invalid)?;
+    save_settings(&settings, |s| {
+        s.alerts.set(a, on);
+        Ok(())
+    })
+    .map(|s| s.alerts)
 }
 
 /// Current theme id.
@@ -70,6 +257,12 @@ fn set_theme(theme: String, settings: State<'_, AppSettings>) -> Result<(), Stri
 /// `signedIn` (display name). Never the token.
 #[tauri::command]
 fn auth_status(session: State<'_, Session>) -> AuthStatus {
+    #[cfg(feature = "ui-demo")]
+    {
+        let _ = session;
+        AuthStatus::SignedIn { username: Some(asop_core::demo::Demo.username().to_owned()) }
+    }
+    #[cfg(not(feature = "ui-demo"))]
     session.status()
 }
 
@@ -141,7 +334,7 @@ fn open_main_window(app: &AppHandle) {
     if OPENING.swap(true, Ordering::SeqCst) {
         return; // the window under construction is shown when its build returns
     }
-    let built = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
+    let built = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App(main_page().into()))
         .title("ASOP Player")
         .inner_size(960.0, 640.0)
         .min_inner_size(640.0, 420.0)
@@ -156,6 +349,20 @@ fn open_main_window(app: &AppHandle) {
         }
         Err(e) => eprintln!("could not open main window: {e}"),
     }
+}
+
+/// The main window's page. The CI-only `ui-demo` build can open one view
+/// (`--demo-view=<name>`, a fixed list) for screenshots.
+fn main_page() -> String {
+    #[cfg(feature = "ui-demo")]
+    {
+        const VIEWS: [&str; 7] = ["home", "events", "jobs", "market", "loot", "notices", "settings"];
+        let want = std::env::args().find_map(|a| a.strip_prefix("--demo-view=").map(str::to_owned));
+        if let Some(v) = want.filter(|v| VIEWS.contains(&v.as_str())) {
+            return format!("index.html#{v}");
+        }
+    }
+    "index.html".to_owned()
 }
 
 fn main() {
@@ -173,8 +380,40 @@ fn main() {
             sign_in_start,
             sign_out,
             get_presence_settings,
-            set_show_as_offline
+            set_show_as_offline,
+            subscribe_updates,
+            list_guilds,
+            select_guild,
+            events_list,
+            event_rsvp,
+            event_unrsvp,
+            event_waitlist_join,
+            event_waitlist_leave,
+            jobs_list,
+            job_take,
+            job_leave,
+            trades_list,
+            loot_list,
+            loot_pick,
+            roles_list,
+            notices_list,
+            get_alerts,
+            set_alert
         ])
+        // The window and its web view are destroyed on close: drop what was
+        // held for it (the update channel, the server tags).
+        .on_window_event(|window, event| {
+            if window.label() == MAIN_WINDOW && matches!(event, WindowEvent::Destroyed) {
+                if let Some(slot) = window.try_state::<PushSlot>() {
+                    slot.set(None);
+                }
+                if let Some(v) = window.try_state::<Arc<Views>>() {
+                    if let Ok(mut t) = v.tags.lock() {
+                        t.clear();
+                    }
+                }
+            }
+        })
         .setup(move |app| {
             let dir = app.path().app_config_dir()?;
             let store = SettingsStore::new(dir);
@@ -185,9 +424,15 @@ fn main() {
             let (game_path, show_as_offline) = (current.game_path.clone(), current.show_as_offline);
             app.manage(AppSettings { store, current: Mutex::new(current) });
 
-            // Notices ("refetch events/loot/...") have no subscriber yet: the
-            // modules that show that data come in a later phase.
-            let session = Session::new(Client::production(), auth::default_store(), |_notice| {});
+            // Notices ("refetch events/loot/...") go to the open main window,
+            // if any, as "fetch these views again".
+            let slot = PushSlot::default();
+            let to_window = slot.clone();
+            let session = Session::new(Client::production(), auth::default_store(), move |notice| {
+                if let Some(p) = views::push_for(notice) {
+                    to_window.send(p);
+                }
+            });
             if let Err(e) = session.restore() {
                 eprintln!("stored sign-in unavailable: {e}");
             }
@@ -201,6 +446,14 @@ fn main() {
                 PresenceConfig::default(),
             ));
             app.manage(services.clone());
+            let to_window = slot.clone();
+            session.add_status_listener(move |_| to_window.send(Push::Auth));
+            #[cfg(not(feature = "ui-demo"))]
+            let src: Arc<dyn Source> = Arc::new(session.clone());
+            #[cfg(feature = "ui-demo")]
+            let src: Arc<dyn Source> = Arc::new(asop_core::demo::Demo);
+            app.manage(Arc::new(Views { src, tags: Mutex::new(HashMap::new()) }));
+            app.manage(slot);
             app.manage(session);
             tauri::async_runtime::spawn_blocking(move || {
                 let root = game::find_install(game_path.as_deref().map(Path::new), &Places::from_env());

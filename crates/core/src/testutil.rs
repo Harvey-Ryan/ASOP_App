@@ -147,6 +147,20 @@ fn read_request(conn: &mut TcpStream) -> Option<String> {
                     k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
                 })
                 .unwrap_or(0);
+            // A chunked body (ureq sends a body-less POST as an empty chunked
+            // body): read up to the last chunk. Closing with its bytes unread
+            // makes Windows reset the connection, and the client can then
+            // see the reset instead of the reply (a flaky Transport(Io)).
+            let chunked = head.lines().any(|l| {
+                l.split_once(':').is_some_and(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v.trim().eq_ignore_ascii_case("chunked"))
+            });
+            while chunked && !buf[end + 4..].ends_with(b"0\r\n\r\n") {
+                let n = conn.read(&mut tmp).ok()?;
+                if n == 0 {
+                    return None;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
             while buf.len() < end + 4 + len {
                 let n = conn.read(&mut tmp).ok()?;
                 if n == 0 {
