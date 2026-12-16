@@ -82,6 +82,14 @@ impl Source for Demo {
             {"guildId":G1,"tag":"F919","name":"Fleet 919","notice":"Pyro op tonight: muster at Seraphim hangar 04 by 20:20.","noticeUntil":"2026-12-04T02:00:00.000Z","hangout":"Seraphim Station"},
             {"guildId":G2,"tag":"ALY","name":"Ally Corp","notice":null,"noticeUntil":null,"hangout":null}]}))
     }
+    fn presence(&self) -> Result<Presence, ApiError> {
+        json(serde_json::json!({"serverNow":"2026-12-03T20:15:00.000Z","hiddenGuilds":0,"serversUnavailable":false,
+            "me":{"sharing":true,"inGame":true},"players":[
+            {"discordId":"0","username":"Cmdr Toad","rsiHandle":"ToadPilot","guildTags":["F919"],"since":"2026-12-03T19:40:00.000Z","lastSeen":"2026-12-03T20:14:30.000Z"},
+            {"discordId":"0","username":"Vexa","rsiHandle":null,"guildTags":["F919","ALY"],"since":"2026-12-03T18:05:00.000Z","lastSeen":"2026-12-03T20:14:50.000Z"},
+            {"discordId":"0","username":"Quill","rsiHandle":"Quill_SC","guildTags":["F919"],"since":"2026-12-03T20:02:00.000Z","lastSeen":"2026-12-03T20:15:00.000Z"},
+            {"discordId":"0","username":"Ally Scout","rsiHandle":null,"guildTags":["ALY"],"since":"2026-12-03T19:00:00.000Z","lastSeen":"2026-12-03T20:14:00.000Z"}]}))
+    }
     fn put_rsvp(&self, _: &str, _: &str, _: Option<&str>, _: bool) -> Result<(), ApiError> {
         Ok(())
     }
@@ -196,6 +204,7 @@ mod tests {
         views::trades(&d, &f).unwrap();
         assert!(!views::loot(&d, &f).unwrap().drafts.is_empty());
         assert_eq!(views::roles(&d, &f).unwrap().roles.len(), 3);
+        assert_eq!(views::players(&d, &f).unwrap().players.len(), 3);
         assert_eq!(views::notices(&d, &f).unwrap().notices.len(), 1);
         assert!(views::job_take(&d, G1, "j1").unwrap().message.contains("DEMO1"));
     }

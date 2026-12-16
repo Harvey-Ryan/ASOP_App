@@ -20,6 +20,13 @@
   --state-info: #5aa9ff;
   /* Text on a filled state colour (badges); same in every theme. */
   --on-state: #06121f;
+  /* Danger buttons (SOS, Remove): a deeper red with light text, softer than
+     dark text on --state-danger. Text 6.6:1 on the fill (5.5:1 hovered); the
+     border is at least 3:1 on every theme's bg and surfaces. */
+  --danger-fill: #a52a22;
+  --danger-fill-hover: #b8322a;
+  --danger-edge: #e5534b;
+  --on-danger-fill: #fff4f2;
 
   --font-ui: "Segoe UI Variable Text", "Segoe UI", "Inter", sans-serif;
   --radius-sm: 6px;

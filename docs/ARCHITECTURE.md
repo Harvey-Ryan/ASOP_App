@@ -89,6 +89,18 @@ subscribe to core services. A module that is switched off holds nothing.
   (alert-stream notices) and "sign-in changed" over one Tauri channel that
   the window opens; it is dropped when the window is destroyed. Fetched data
   lives only in the web view's memory.
+- Sign-in (Discord through ASOP): `sign_in_start` starts the device-code
+  sign-in and opens ASOP's own page for that code in the default browser
+  (`auth::open_sign_in_page`, `ShellExecuteW`); there ASOP logs the person
+  in with Discord if needed, and they press "Sign it in". The app opens only
+  `https://<ASOP_HOST>/dashboard/link?code=<user code>` (`is_sign_in_page`),
+  never an address from the server or the UI, and never sees Discord. The
+  confirm click on ASOP stays: it is what stops a code sent by someone else
+  from signing their app in as you. The address is still shown to copy.
+- Home's "Online now" (`players_list`, `GET /desktop/presence`): players in
+  game in the selected server (by its tag), names and ASOP-verified RSI
+  handles only, at most 50 (`views::PLAYERS_MAX`). Fetched when Home opens;
+  no polling (presence has no live notice).
 - Alert switches (`alerts` in settings, one per area) only say whether an
   area alerts; areas are always on while signed in.
 - `ui-demo` (cargo feature) answers the views from the pinned contract
