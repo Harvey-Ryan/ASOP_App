@@ -60,6 +60,17 @@ jobs:
       - name: cargo test --workspace
         run: cargo test --workspace --locked
 
+      - name: TEMP repeat presence and game watcher tests 100x
+        shell: pwsh
+        run: |
+          $fail = 0
+          for ($i = 1; $i -le 100; $i++) {
+            cargo test -q -p asop-core --lib --locked -- presence:: game::tests:: 2>&1 | Out-File -FilePath "rep.txt"
+            if ($LASTEXITCODE -ne 0) { $fail++; "iteration $i FAILED"; Get-Content rep.txt | Select-String -Pattern "panicked|FAILED" }
+          }
+          "repeat: 100 iterations, $fail failed"
+          if ($fail -ne 0) { exit 1 }
+
       - name: Cache cargo-deny
         id: deny-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
