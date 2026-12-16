@@ -12,6 +12,11 @@
   rectangle is copied from the screen (System.Drawing). Then the process tree
   is ended and the next view starts a fresh instance.
 
+  Each picture is checked, so a green run proves it shows the drawn UI in its
+  theme (not a blank or black window): the most common colour must be the
+  theme's --bg and the theme's --accent must appear, both read from
+  ui/src/theme/themes.css; and it must hold more than 40 distinct colours.
+
 .PARAMETER Exe  Path to the ui-demo exe.
 .PARAMETER Out  Folder for the PNG files.
 #>
@@ -63,6 +68,37 @@ function Stop-App {
   while ((Get-Process -Name 'asop-player' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
 }
 
+# Theme colours from themes.css (the only place colours live).
+$css = Get-Content -Raw (Join-Path $PSScriptRoot '../../ui/src/theme/themes.css')
+function ThemeVar([string]$theme, [string]$name) {
+  $block = [regex]::Match($css, '\[data-theme="' + $theme + '"\]\s*\{([^}]*)\}').Groups[1].Value
+  $m = [regex]::Match($block, '--' + $name + ':\s*#([0-9a-fA-F]{6})')
+  if (-not $m.Success) { throw "no --$name in theme $theme" }
+  $m.Groups[1].Value.ToLower()
+}
+
+# Most common colour, distinct colours and accent pixels, sampled every 2 px.
+function Stats([System.Drawing.Bitmap]$bmp, [string]$accent) {
+  $rect = New-Object System.Drawing.Rectangle 0, 0, $bmp.Width, $bmp.Height
+  $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $bytes = New-Object byte[] ($data.Stride * $bmp.Height)
+  [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+  $bmp.UnlockBits($data)
+  $counts = @{}
+  $acc = 0
+  for ($y = 0; $y -lt $bmp.Height; $y += 2) {
+    $row = $y * $data.Stride
+    for ($x = 0; $x -lt $bmp.Width; $x += 2) {
+      $i = $row + 4 * $x
+      $hex = '{0:x2}{1:x2}{2:x2}' -f $bytes[$i + 2], $bytes[$i + 1], $bytes[$i]
+      $counts[$hex] = 1 + [int]$counts[$hex]
+      if ($hex -eq $accent) { $acc++ }
+    }
+  }
+  $top = ($counts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1).Key
+  [pscustomobject]@{ Top = $top; Distinct = $counts.Count; Accent = $acc }
+}
+
 $views = 'home', 'events', 'jobs', 'market', 'loot', 'notices', 'settings'
 $failed = @()
 try {
@@ -94,8 +130,13 @@ try {
       $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
       $file = Join-Path $Out "$theme-$view.png"
       $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
+      $bg = ThemeVar $theme 'bg'
+      $accent = ThemeVar $theme 'accent'
+      $st = Stats $bmp $accent
       $g.Dispose(); $bmp.Dispose()
-      Write-Host "saved $file (${w}x${hgt})"
+      $ok = ($st.Top -eq $bg) -and ($st.Accent -gt 0) -and ($st.Distinct -gt 40)
+      Write-Host ("saved {0} ({1}x{2}); most common #{3} (theme bg #{4}), accent #{5} pixels sampled: {6}, distinct colours: {7} -> {8}" -f $file, $w, $hgt, $st.Top, $bg, $accent, $st.Accent, $st.Distinct, $(if ($ok) { 'ok' } else { 'FAIL' }))
+      if (-not $ok) { $failed += "$theme/$view (picture check)" }
       Stop-App
     }
   }
@@ -103,4 +144,4 @@ try {
   Stop-App
   if ($null -ne $backup) { Set-Content -Encoding utf8 -NoNewline -Path $settings -Value $backup } else { Remove-Item -ErrorAction SilentlyContinue $settings }
 }
-if ($failed.Count) { throw "screenshots missing: $($failed -join ', ')" }
+if ($failed.Count) { throw "screenshots missing or wrong: $($failed -join ', ')" }
