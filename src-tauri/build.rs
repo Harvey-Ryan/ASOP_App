@@ -50,6 +50,8 @@ const COMMANDS: &[&str] = &[
     "party_member",
     "party_take_out",
     "party_answer",
+    "reset_settings",
+    "remove_app_data",
 ];
 
 fn main() {

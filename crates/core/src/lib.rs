@@ -13,13 +13,15 @@
 //!
 //! `unsafe` is denied everywhere except `auth::credman` (Credential Manager),
 //! `winsys` (the watcher's and reader's kernel32 calls) and `toast` (one
-//! registry write naming the app for Windows notifications), Windows only.
+//! registry write naming the app for Windows notifications, and the deletes
+//! that remove it again), Windows only.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod asop;
 pub mod auth;
+pub mod cleanup;
 pub mod contract;
 pub mod game;
 pub mod gamelog;

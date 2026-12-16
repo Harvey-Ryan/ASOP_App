@@ -15,7 +15,11 @@
 //!   [`crate::notify::parse_activation`].
 //! - The last few toasts are kept so their click handlers stay alive.
 //!
-//! `unsafe` here: the one `RegSetKeyValueW` call, with a `SAFETY:` note.
+//! - [`forget`] removes that value and Windows' own per-app notification
+//!   settings, for a clean removal ([`crate::cleanup`]).
+//!
+//! `unsafe` here: the `RegSetKeyValueW` and `RegDeleteTreeW` calls, each with
+//! a `SAFETY:` note.
 
 use crate::notify::{toast_xml, Sink, Toast};
 use std::collections::VecDeque;
@@ -55,6 +59,33 @@ fn register() -> bool {
     // NUL included, as REG_SZ requires. The call only reads them.
     let r = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), bytes) };
     r == 0
+}
+
+/// Registry keys (under HKCU) that name the app for notifications: ours, and
+/// the per-app settings Windows makes once the app has shown a toast.
+pub const REGISTRY_KEYS: [&str; 2] =
+    ["Software\\Classes\\AppUserModelId\\ASOP.Player", "Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\ASOP.Player"];
+
+/// Remove every trace of the app's notifications (Settings -> Remove from
+/// this PC): its toasts in the Action Center, then [`REGISTRY_KEYS`]. Returns
+/// how many keys could not be removed (0 = clean; a key that is not there
+/// counts as removed).
+pub fn forget() -> usize {
+    use windows_sys::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+    let _ = ToastNotificationManager::History().and_then(|h| h.ClearWithId(&HSTRING::from(AUMID)));
+    let mut failed = 0;
+    for k in REGISTRY_KEYS {
+        let key = wide(k);
+        // SAFETY: `key` is a NUL-terminated UTF-16 buffer that lives until the
+        // call returns; the call only reads it. HKEY_CURRENT_USER is a
+        // predefined handle.
+        let r = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
+        // 0 = removed, 2 = ERROR_FILE_NOT_FOUND (nothing there).
+        if r != 0 && r != 2 {
+            failed += 1;
+        }
+    }
+    failed
 }
 
 /// What Windows says about the app's toasts (CI proof and diagnostics).

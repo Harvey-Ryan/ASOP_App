@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "Main window: read and set the UI theme; ASOP sign-in status, start and sign-out; presence settings (read, show as offline); ASOP views: server list and selection, events (sign up, withdraw, waitlist), jobs (take, leave), trades, loot (pick), roles, org notices, alert switches (incl. SOS, party, allies), SOS (read; prepare a confirm token; send only with it; update, cancel, on my way) and party (read, create, join, leave, end, private/open, member lead/squad/take out, answer invites), and one update channel. No core plugins, no shell, fs or http.",
+  "description": "Main window: read and set the UI theme; ASOP sign-in status, start and sign-out; presence settings (read, show as offline); ASOP views: server list and selection, events (sign up, withdraw, waitlist), jobs (take, leave), trades, loot (pick), roles, org notices, alert switches (incl. SOS, party, allies), SOS (read; prepare a confirm token; send only with it; update, cancel, on my way) and party (read, create, join, leave, end, private/open, member lead/squad/take out, answer invites), reset settings to defaults, remove the app's data from this PC (only with the confirm word), and one update channel. No core plugins, no shell, fs or http.",
   "local": true,
   "windows": [
     "main"
@@ -45,6 +45,8 @@
     "allow-party-set-private",
     "allow-party-member",
     "allow-party-take-out",
-    "allow-party-answer"
+    "allow-party-answer",
+    "allow-reset-settings",
+    "allow-remove-app-data"
   ]
 }

@@ -46,17 +46,32 @@
 //! independent of the rest. A click opens the window on that view; "On my
 //! way" on an SOS toast answers the call.
 //!
+//! Reset and removal (core `cleanup`, `settings`): Settings -> "Reset to
+//! defaults" (`reset_settings`) puts every setting back as it was on first
+//! start and keeps the sign-in. Settings -> "Remove from this PC"
+//! (`remove_app_data`, only with `confirm: "remove"`) signs out on ASOP,
+//! deletes the stored credential, the notification registry keys, the
+//! settings folder and the WebView2 folder, then quits. The folders go after
+//! the window is destroyed, at Exit (WebView2 lets go of its folder a moment
+//! later, so that removal retries for up to 10 s). Nothing is left but the exe.
+//!
 //! Command line:
 //! - `--open-window`: open the main window right away. If an instance is
 //!   already running, that instance opens its window and this one exits.
 //!   Used by CI (`.github/scripts/measure_footprint.ps1`) to open the window
 //!   without clicking the tray; it does nothing the tray "Open" item cannot.
+//! - `--remove-data`: the same removal as "Remove from this PC", without a
+//!   window, for an uninstaller or a portable copy. If an instance is running,
+//!   that instance does it and quits; otherwise this one does it before
+//!   anything else starts (no tray, no network but the sign-out) and exits
+//!   with 0 when everything is gone, 1 if anything is left.
 
 use asop_core::asop::Client;
 use asop_core::notify::{parse_activation, Activation, Fetch, Hub, Sink};
 use asop_core::party::{Party, PartyConfig, PartyPanel};
 use asop_core::sos::{HelpPanel, LiveSource, Sos, SosConfig, SosDraft};
 use asop_core::auth::{self, SignInPrompt};
+use asop_core::cleanup;
 use asop_core::game::{self, Places, Timing};
 use asop_core::presence::{GameServices, PresenceConfig, PresenceStatus};
 use asop_core::session::{AuthStatus, Session};
@@ -73,6 +88,116 @@ use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilde
 
 const MAIN_WINDOW: &str = "main";
 const OPEN_FLAG: &str = "--open-window";
+const REMOVE_FLAG: &str = "--remove-data";
+/// "Remove from this PC" must be sent with this word (no stray call removes).
+const REMOVE_CONFIRM: &str = "remove";
+/// Tries, `REMOVE_WAIT` apart, to delete a folder still held by WebView2.
+const REMOVE_TRIES: u32 = 40;
+const REMOVE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The app's two folders, set once a removal has started: deleted at Exit.
+static REMOVING: OnceLock<AppDirs> = OnceLock::new();
+
+/// Where the app keeps its files: settings (`%APPDATA%\com.asop.player`) and
+/// WebView2 data (`%LOCALAPPDATA%\com.asop.player`).
+#[derive(Clone)]
+struct AppDirs {
+    config: std::path::PathBuf,
+    local: std::path::PathBuf,
+}
+
+impl AppDirs {
+    fn of(app: &AppHandle) -> tauri::Result<Self> {
+        Ok(Self { config: app.path().app_config_dir()?, local: app.path().app_local_data_dir()? })
+    }
+
+    /// Delete both folders (retrying while files are held). True if both are gone.
+    fn remove(&self) -> bool {
+        let mut clean = true;
+        for d in [&self.config, &self.local] {
+            match cleanup::remove_app_dir(d, REMOVE_TRIES, REMOVE_WAIT) {
+                Ok(r) => eprintln!("remove: app folder {r:?}"),
+                Err(e) => {
+                    // No path: it holds the user's name.
+                    eprintln!("remove: app folder left: {e}");
+                    clean = false;
+                }
+            }
+        }
+        clean
+    }
+}
+
+/// Sign out and forget the credential, then the notification registry keys.
+/// True if nothing was left.
+fn forget_sign_in_and_registry(session: &Session) -> bool {
+    let mut clean = true;
+    if let Err(e) = session.forget_sign_in() {
+        eprintln!("remove: stored sign-in left: {e}");
+        clean = false;
+    }
+    #[cfg(windows)]
+    {
+        let left = asop_core::toast::forget();
+        if left > 0 {
+            eprintln!("remove: {left} notification registry key(s) left");
+            clean = false;
+        }
+    }
+    clean
+}
+
+/// `--remove-data` with no instance running: remove everything and exit,
+/// before anything else of the app starts.
+fn remove_data_and_exit(app: &AppHandle) -> ! {
+    let session = Session::new(Client::production(), auth::default_store(), |_| {});
+    let mut clean = forget_sign_in_and_registry(&session);
+    drop(session);
+    match AppDirs::of(app) {
+        Ok(dirs) => clean &= dirs.remove(),
+        Err(e) => {
+            eprintln!("remove: app folders unknown: {e}");
+            clean = false;
+        }
+    }
+    eprintln!("remove: {}", if clean { "done, nothing left" } else { "something was left" });
+    std::process::exit(if clean { 0 } else { 1 });
+}
+
+/// "Remove from this PC" in the running app (the button, or `--remove-data`
+/// sent to it): stop everything, sign out, forget the credential and the
+/// registry keys, destroy the window, quit; the folders go at Exit.
+fn start_removal(app: &AppHandle) {
+    let dirs = match AppDirs::of(app) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("remove: app folders unknown: {e}");
+            return;
+        }
+    };
+    if REMOVING.set(dirs).is_err() {
+        return; // already under way
+    }
+    let h = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(s) = h.try_state::<Arc<Sos>>() {
+            s.party().stop();
+        }
+        if let Some(g) = h.try_state::<Arc<GameServices>>() {
+            g.shutdown();
+        }
+        if let Some(session) = h.try_state::<Session>() {
+            forget_sign_in_and_registry(&session);
+        }
+        let h2 = h.clone();
+        let _ = h.run_on_main_thread(move || {
+            if let Some(w) = h2.get_webview_window(MAIN_WINDOW) {
+                let _ = w.destroy();
+            }
+            h2.exit(0);
+        });
+    });
+}
 
 struct AppSettings {
     store: SettingsStore,
@@ -363,6 +488,35 @@ party_command!(/// Take a member out (leader).
 party_command!(/// Accept or decline an invite or a join request.
     party_answer(ask_id: String, yes: bool) => |s| s.party_answer(&ask_id, yes));
 
+// ── Reset and removal ───────────────────────────────────────────────────────
+
+/// Settings -> "Reset to defaults": every setting back to its first-start
+/// value (theme, alert switches, selected server, game folder, show as
+/// offline) and the settings folder's leftover copies removed. The sign-in
+/// is kept. A manual game folder that is cleared applies at the next start.
+#[tauri::command]
+fn reset_settings(settings: State<'_, AppSettings>, game: State<'_, Arc<GameServices>>) -> UiResult<Done> {
+    let mut current = settings.current.lock().map_err(|_| UiError::failed("Settings are unavailable."))?;
+    let fresh = settings.store.reset().map_err(|_| UiError::failed("Could not reset settings."))?;
+    let offline = fresh.show_as_offline;
+    *current = fresh;
+    drop(current);
+    game.presence().set_show_as_offline(offline);
+    Ok(Done { message: "Settings are back to their defaults.".to_owned() })
+}
+
+/// Settings -> "Remove from this PC": refused unless `confirm` is "remove".
+/// Signs out, deletes everything the app stored and quits (see the module
+/// notes). Returns before the app quits.
+#[tauri::command]
+fn remove_app_data(confirm: String, app: AppHandle) -> UiResult<Done> {
+    if confirm != REMOVE_CONFIRM {
+        return Err(UiError::invalid());
+    }
+    start_removal(&app);
+    Ok(Done { message: "Removing ASOP Player's data. The app closes when it is done.".to_owned() })
+}
+
 /// Current theme id.
 #[tauri::command]
 fn get_theme(settings: State<'_, AppSettings>) -> String {
@@ -552,11 +706,16 @@ fn demo_toast_check(toasts: &Arc<asop_core::toast::WinToasts>, cell: &LiveCell) 
 
 fn main() {
     let open_at_start = std::env::args().any(|a| a == OPEN_FLAG);
+    let remove_at_start = std::env::args().any(|a| a == REMOVE_FLAG);
 
     let app = tauri::Builder::default()
         // Must be the first plugin: a second instance exits before anything else starts.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            open_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if argv.iter().any(|a| a == REMOVE_FLAG) {
+                start_removal(app);
+            } else {
+                open_main_window(app);
+            }
         }))
         .invoke_handler(tauri::generate_handler![
             get_theme,
@@ -598,7 +757,9 @@ fn main() {
             party_set_private,
             party_member,
             party_take_out,
-            party_answer
+            party_answer,
+            reset_settings,
+            remove_app_data
         ])
         // The window and its web view are destroyed on close: drop what was
         // held for it (the update channel, the server tags).
@@ -615,6 +776,9 @@ fn main() {
             }
         })
         .setup(move |app| {
+            if remove_at_start {
+                remove_data_and_exit(app.handle());
+            }
             let dir = app.path().app_config_dir()?;
             let store = SettingsStore::new(dir);
             let (current, recovery) = store.load();
@@ -781,6 +945,11 @@ fn main() {
             // for 15 minutes, room for a restart).
             if let Some(s) = app.try_state::<Arc<Sos>>() {
                 s.party().stop();
+            }
+            // "Remove from this PC": the window is gone, so its folders can go.
+            if let Some(dirs) = REMOVING.get() {
+                let clean = dirs.remove();
+                eprintln!("remove: {}", if clean { "done, nothing left" } else { "something was left" });
             }
         }
         _ => {}

@@ -287,6 +287,19 @@ impl From<io::Error> for SettingsError {
     }
 }
 
+/// Whether `name` is a copy [`SettingsStore`] leaves beside the file:
+/// `settings.json.corrupt`, `settings.json.tmp`, `settings.json.v<N>.bak`.
+fn is_leftover(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(FILE_NAME) else { return false };
+    match rest {
+        ".corrupt" | ".tmp" => true,
+        _ => rest
+            .strip_prefix(".v")
+            .and_then(|r| r.strip_suffix(".bak"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+    }
+}
+
 /// Reads and writes `settings.json` in one directory.
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
@@ -350,6 +363,25 @@ impl SettingsStore {
     fn quarantine(&self, path: &Path) -> (Settings, Option<Recovery>) {
         let _ = fs::rename(path, self.sibling(".corrupt"));
         (Settings::default(), Some(Recovery::Corrupt))
+    }
+
+    /// Reset to defaults (Settings -> Reset to defaults): saves
+    /// [`Settings::default`] and removes the copies loading may have left
+    /// beside the file (`.corrupt`, `.v<N>.bak`, `.tmp`). Touches nothing else
+    /// in the directory. The sign-in is not a setting and is kept.
+    pub fn reset(&self) -> Result<Settings, SettingsError> {
+        if let Ok(entries) = fs::read_dir(&self.dir) {
+            for e in entries.flatten() {
+                let name = e.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if is_leftover(name) && e.file_type().is_ok_and(|t| t.is_file()) {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
+        let fresh = Settings::default();
+        self.save(&fresh)?;
+        Ok(fresh)
     }
 
     /// Save settings atomically (write temp file, then rename over).
@@ -594,6 +626,39 @@ mod tests {
         for bad in ["", "Events", "SOS", "events ", "all", "ally"] {
             assert_eq!(Area::parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn reset_restores_defaults_and_removes_only_its_own_leftovers() {
+        let (d, st) = store();
+        let mut s = Settings::default();
+        s.set_theme("drake").unwrap();
+        s.show_as_offline = true;
+        s.set_selected_guild(Some("919")).unwrap();
+        s.alerts.set(Area::Sos, false);
+        st.save(&s).unwrap();
+        for f in ["settings.json.corrupt", "settings.json.tmp", "settings.json.v0.bak", "settings.json.v99.bak"] {
+            fs::write(d.0.join(f), "x").unwrap();
+        }
+        // Not ours: left alone.
+        let keep = ["notes.txt", "settings.json.vx.bak", "settings.json.v.bak", "settings.jsonx", "other.corrupt"];
+        for f in keep {
+            fs::write(d.0.join(f), "keep").unwrap();
+        }
+        fs::create_dir(d.0.join("settings.json.v1.bak")).unwrap(); // a folder, not a file: left alone
+        assert_eq!(st.reset().unwrap(), Settings::default());
+        assert_eq!(st.load(), (Settings::default(), None));
+        let mut left: Vec<String> = fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        let mut want: Vec<String> = keep.iter().map(|s| s.to_string()).collect();
+        want.push("settings.json".into());
+        want.push("settings.json.v1.bak".into());
+        want.sort();
+        assert_eq!(left, want);
+        // Reset with no directory yet: creates the defaults file.
+        let fresh = SettingsStore::new(d.0.join("new"));
+        assert_eq!(fresh.reset().unwrap(), Settings::default());
+        assert!(fresh.path().is_file());
     }
 
     #[test]
