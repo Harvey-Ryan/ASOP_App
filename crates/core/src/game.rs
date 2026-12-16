@@ -1054,7 +1054,11 @@ pub(crate) mod tests {
         std::fs::create_dir_all(root.join("LIVE")).unwrap();
         std::fs::create_dir_all(root.join("PTU")).unwrap();
         let (ev, on) = recorder();
-        let w = GameWatcher::start(root.clone(), system(), Timing::default(), on).unwrap();
+        // Started from a thread that then exits (the app starts it on a pool
+        // thread): Windows cancels I/O issued by an exiting thread, so the
+        // watch must still work afterwards.
+        let r2 = root.clone();
+        let w = std::thread::spawn(move || GameWatcher::start(r2, system(), Timing::default(), on).unwrap()).join().unwrap();
         assert_eq!(w.counts(), Counts { threads: 1, dir_watches: 1, process_handles: 0 });
         // Closed and quiet: no look beyond the start-up one.
         std::thread::sleep(Duration::from_millis(500));

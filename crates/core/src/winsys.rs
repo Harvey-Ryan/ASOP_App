@@ -29,7 +29,9 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_OPERATION_ABORTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
     GetFileInformationByHandle, ReadDirectoryChangesW, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
@@ -138,7 +140,11 @@ unsafe impl Send for DirWatch {}
 
 impl DirWatch {
     /// Open the folder (read sharing for everybody, so the game and the
-    /// launcher can rename, write and delete in it) and arm the first read.
+    /// launcher can rename, write and delete in it). The first read is armed
+    /// by the first `wait`, on the waiting thread: Windows cancels a pending
+    /// read when the thread that issued it exits, so it must be issued by the
+    /// thread that keeps waiting (the app opens the watch on a short-lived
+    /// pool thread).
     pub(crate) fn open(path: &Path, subtree: bool, filter: FILE_NOTIFY_CHANGE) -> io::Result<Self> {
         let name = wide(path);
         // SAFETY: NUL-terminated path; FILE_FLAG_BACKUP_SEMANTICS is what
@@ -162,9 +168,7 @@ impl DirWatch {
         let event = Event::new()?;
         let mut ov: Box<OVERLAPPED> = Box::default();
         ov.hEvent = event.raw();
-        let mut w = Self { dir, event, ov, buf: Box::new([0u32; DIR_BUF_WORDS]), pending: false, subtree, filter };
-        w.arm()?;
-        Ok(w)
+        Ok(Self { dir, event, ov, buf: Box::new([0u32; DIR_BUF_WORDS]), pending: false, subtree, filter })
     }
 
     fn arm(&mut self) -> io::Result<()> {
@@ -197,6 +201,9 @@ impl DirWatch {
     /// bytes)`, empty after a buffer overflow) or `stop` is set (`None`).
     /// An error means the watch is gone (folder deleted, drive removed).
     pub(crate) fn wait(&mut self, stop: &Event) -> io::Result<Option<Vec<u8>>> {
+        if !self.pending {
+            self.arm()?;
+        }
         match wait2(self.event.raw(), stop, None)? {
             Woke::Stop => return Ok(None),
             Woke::Timeout => return Ok(Some(Vec::new())),
@@ -208,7 +215,13 @@ impl DirWatch {
         let ok = unsafe { GetOverlappedResult(self.dir.0, &*self.ov, &mut n, 0) };
         self.pending = false;
         if ok == 0 {
-            return Err(io::Error::last_os_error());
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) {
+                // Cancelled (not by us): arm again and report "maybe changed".
+                self.arm()?;
+                return Ok(Some(Vec::new()));
+            }
+            return Err(e);
         }
         let n = (n as usize).min(DIR_BUF_WORDS * 4);
         // SAFETY: the kernel wrote `n` bytes into the buffer, which is
