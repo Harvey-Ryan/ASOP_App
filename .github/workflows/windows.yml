@@ -63,8 +63,8 @@ jobs:
       - name: cargo test --workspace
         run: cargo test --workspace --locked
 
-      - name: cargo test asop-core --features demo (CI screenshot data)
-        run: cargo test -p asop-core --locked --features demo demo::
+      - name: cargo test asop-core with feature demo (CI screenshot data)
+        run: cargo test -p asop-core --locked --features demo -- demo
 
       - name: Cache cargo-deny
         id: deny-cache
