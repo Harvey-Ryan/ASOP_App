@@ -16,9 +16,11 @@ import { marketView } from "./views/market";
 import { lootView } from "./views/loot";
 import { noticesView } from "./views/notices";
 import { settingsView } from "./views/settings";
+import { sosView } from "./views/sos";
+import { partyView } from "./views/party";
 import { THEMES, DEFAULT_THEME, applyTheme, type ThemeId } from "../theme/themes";
 
-const VIEWS: ViewDef[] = [homeView, eventsView, jobsView, marketView, lootView, noticesView, settingsView];
+const VIEWS: ViewDef[] = [homeView, eventsView, jobsView, marketView, lootView, noticesView, sosView, partyView, settingsView];
 
 interface Cached {
   data: unknown;
@@ -325,6 +327,11 @@ export function startApp(root: HTMLElement): void {
   ipc.subscribe((p) => {
     if (p.type === "auth") {
       void refreshAuth();
+      return;
+    }
+    if (p.type === "open") {
+      // A notification was clicked while this window was open.
+      if (VIEWS.some((v) => v.id === p.view)) show(p.view as ViewId);
       return;
     }
     const hit = p.areas.includes("all") || p.areas.includes(current.id);
