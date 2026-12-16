@@ -3009,6 +3009,10 @@
           },
           "sharing": {
             "type": "boolean"
+          },
+          "nickname": {
+            "type": ["string", "null"],
+            "description": "The person's name in this server: their server nickname, else their Discord global name. Read from ASOP's cached Discord member lookup only, so it is null when that isn't cached yet (ask again later) or Discord has neither. Optional: older servers leave it out."
           }
         }
       },

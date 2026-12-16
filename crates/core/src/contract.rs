@@ -539,6 +539,10 @@ pub struct EventRow {
     pub host_tag: String,
     /// The reader's server the event is seen through (per-guild writes go here).
     pub guild_id: String,
+    /// Every one of the reader's servers the event shows in (host and accepted
+    /// allies), `guild_id` first. Missing from ASOP before it was added: empty.
+    #[serde(default)]
+    pub guild_ids: Vec<String>,
     /// Start.
     pub start_time: String,
     /// End.

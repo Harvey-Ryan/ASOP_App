@@ -669,6 +669,7 @@
           "hostName",
           "hostTag",
           "guildId",
+          "guildIds",
           "startTime",
           "endTime",
           "phase",
@@ -703,7 +704,15 @@
             "type": "string"
           },
           "guildId": {
-            "type": "string"
+            "type": "string",
+            "description": "The server it is seen in: the one sign-ups go through by default"
+          },
+          "guildIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every one of the reader's servers the event shows in on the website (host and accepted allies), guildId first. Sign-ups may go through any of them."
           },
           "startTime": {
             "type": "string",

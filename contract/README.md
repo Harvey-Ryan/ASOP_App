@@ -3,7 +3,7 @@
 These files are verbatim copies from ASOP Terminal, the server this app talks to:
 
 - Source repo: `Harvey-Ryan/asop_terminal`, directory `packages/shared/openapi/`
-- Source commit: `9d9d189632e37bd1ca5e154f1f3655baaf4afe9c` (2026-12-11, "feat(desktop): upload links for Toad Uplink's 3D models (v1.79.0)")
+- Source commit: `7ef0ff0` (`master`, 2026-12-16, "server nickname in the desktop server list (#161)") plus ASOP Terminal branch `claude/project-thread-12ihkj` (adds `EventRow.guildIds`); re-pin from `master` once that merges
 - Contract version: `desktop.json` `info.version` = **1.79.0**; `desktop-tabs.json` `info.version` = 1.0.0
 
 ASOP Terminal owns the contract. Do not edit these files here: a change goes into
@@ -23,9 +23,9 @@ The Rust types the app uses are hand-written in `crates/core/src/contract.rs`.
 
 | File (under `contract/openapi/`) | SHA-256 |
 |---|---|
-| `desktop.json` | `0f8131f58bb35ec4bab8a72dfebd15dd9356801cbf8f1094c621e2d160561b84` |
-| `desktop-tabs.json` | `8a971127073cfaf66413b29d2e67afa355fbb33b10c8e5312025a549ce48f981` |
-| `examples/events.json` | `e1b769a6986fa0887c0f684a42a96dd9bc04afb5adb9909107463205d31a6bf0` |
+| `desktop.json` | `b75db4f14f1816b20a79f12bf2a737afe08b46ba35ef4738499250e2f7f8af47` |
+| `desktop-tabs.json` | `487e099928d4b83c535db4670ab34db00a5c4a0927c29d9c6c6ddc11435b24d1` |
+| `examples/events.json` | `1706628ce97069c02c3bda55f6cee6bf8ba33424746a4fc1a0d8dede6bf9c1f3` |
 | `examples/jobs.json` | `0e3e50940ef31aa76f4cebfe7dd3e578ca7b1c980408a38b4375634c5f899f13` |
 | `examples/loot.json` | `a746d1458d662d4a2ad7cceaae91847812c0d9c632d645dc87d6e4f7aa19a3ba` |
 | `examples/trades.json` | `a395ed5f7caf37cc12837f37cd8968f067a8c773d048f504c0805f7015ee4f3d` |

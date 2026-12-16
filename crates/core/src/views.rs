@@ -374,7 +374,18 @@ pub fn events_view(tab: EventsTab, f: &Filter) -> EventsView {
         events: tab
             .events
             .into_iter()
-            .filter(|e| f.keeps(&e.guild_id))
+            .filter_map(|mut e| {
+                // Shown under every server it is in (an ally's event shared into the
+                // selected server, even when the person is also in the host); sign-ups
+                // then go through the selected server, as on the website.
+                let shown_in = if e.guild_ids.is_empty() { std::slice::from_ref(&e.guild_id) } else { &e.guild_ids[..] };
+                let here = match f.guild.as_deref() {
+                    None => e.guild_id.clone(),
+                    Some(g) => shown_in.iter().find(|id| *id == g)?.clone(),
+                };
+                e.guild_id = here;
+                Some(e)
+            })
             .map(|e| EventItem {
                 ally: e.host_guild_id != e.guild_id,
                 id: e.id,
@@ -1163,6 +1174,45 @@ mod tests {
         assert!(other.events.is_empty());
         assert_eq!(calls(&mock), ["GET /api/desktop/events HTTP/1.1", "GET /api/desktop/events HTTP/1.1"]);
         assert!(mock.requests().iter().skip(1).all(|r| r.contains(&format!("Bearer {FAKE}"))), "token sent to ASOP");
+    }
+
+    #[test]
+    fn shared_events_show_under_every_server_they_are_in() {
+        // An ally's event shared into G1, read by someone who is also in the host:
+        // ASOP sees it through the host, and lists both servers in guildIds.
+        let tab = || {
+            let mut t = serde_json::from_str::<Envelope<EventsTab>>(&ex("events.json")).unwrap().data;
+            let e = t.events.iter_mut().find(|e| e.host_guild_id != G1).expect("the example has an ally-hosted event");
+            e.guild_id = e.host_guild_id.clone();
+            e.guild_ids = vec![e.host_guild_id.clone(), G1.to_owned()];
+            let (id, host) = (e.id.clone(), e.host_guild_id.clone());
+            (t, id, host)
+        };
+        let (t, id, host) = tab();
+        let v = events_view(t, &f1());
+        let row = v.events.iter().find(|e| e.id == id).expect("shown under the server it is shared into");
+        assert_eq!(row.guild_id, G1, "sign-ups go through the selected server");
+        assert!(row.ally, "marked as shared by its host");
+        // Also under the host, as the host's own.
+        let (t, _, _) = tab();
+        let v = events_view(t, &Filter::new(Some(&host), None));
+        let row = v.events.iter().find(|e| e.id == id).expect("shown under the host");
+        assert_eq!(row.guild_id, host);
+        assert!(!row.ally);
+        // All servers: once, through the server ASOP picked.
+        let (t, _, _) = tab();
+        let v = events_view(t, &Filter::default());
+        assert_eq!(v.events.iter().filter(|e| e.id == id).count(), 1);
+        assert_eq!(v.events.iter().find(|e| e.id == id).unwrap().guild_id, host);
+        // A server it is not in: hidden.
+        let (t, _, _) = tab();
+        assert!(events_view(t, &Filter::new(Some("nope"), None)).events.iter().all(|e| e.id != id));
+        // An ASOP without guildIds: the old one-server rule.
+        let (mut t, _, _) = tab();
+        for e in &mut t.events {
+            e.guild_ids.clear();
+        }
+        assert!(events_view(t, &f1()).events.iter().all(|e| e.id != id));
     }
 
     #[test]
