@@ -91,14 +91,14 @@ function resetAndRemove(ctx: Ctx): HTMLElement {
     { cls: "card settings-list" },
     el(
       "div",
-      { cls: "setting" },
+      { cls: "setting setting-wrap" },
       el("div", {}, el("p", {}, "Reset to defaults"), el("p", { cls: "meta" }, "Theme, alert switches, selected server, game folder and Show me as offline go back to their defaults. You stay signed in.")),
       reset,
     ),
     ctx.result("reset"),
     el(
       "div",
-      { cls: "setting" },
+      { cls: "setting setting-wrap" },
       el(
         "div",
         {},
