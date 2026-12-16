@@ -284,6 +284,11 @@ pub struct Found {
 
 /// One directory watch (Windows: `ReadDirectoryChangesW`).
 pub trait DirWatch: Send {
+    /// Start listening now, on the calling thread (the watcher's own), so
+    /// nothing between this call and the first `wait` is missed.
+    fn arm(&mut self) -> io::Result<()> {
+        Ok(())
+    }
     /// Block until something under the root changed: `Ok(Some(names))`
     /// (relative names, `(action, name)`; empty = overflow, unknown), or the
     /// stop signal was set: `Ok(None)`. `Err`: the watch is gone.
@@ -323,6 +328,9 @@ mod real {
 
     struct Watch(winsys::DirWatch);
     impl DirWatch for Watch {
+        fn arm(&mut self) -> io::Result<()> {
+            self.0.ensure_armed()
+        }
         fn wait(&mut self, stop: &Signal) -> io::Result<Option<Vec<(u32, String)>>> {
             Ok(self.0.wait(&stop.event)?.map(|b| parse_notify(&b)))
         }
@@ -569,6 +577,12 @@ fn run(root: &Path, os: &dyn GameOs, t: Timing, watch: Box<dyn DirWatch>, stop: 
         c.looks.fetch_add(1, SeqCst);
         os.find_game()
     };
+    // Listen first, then look: a game starting in between is not missed.
+    if watch.w.as_mut().expect("watch present").arm().is_err() {
+        drop(watch);
+        on(GameEvent::WatchLost);
+        return;
+    }
     // Already running when the app starts?
     if let Some(g) = look() {
         if !attend(os, g, false, t, stop, c, on, &look) {
@@ -624,7 +638,7 @@ fn run(root: &Path, os: &dyn GameOs, t: Timing, watch: Box<dyn DirWatch>, stop: 
 fn rewatch<'a>(root: &Path, os: &dyn GameOs, watch: &mut CountedWatch<'a>, c: &'a Counters, on: &OnEvent) -> bool {
     watch.w = None;
     watch._held = None;
-    match os.watch(root) {
+    match os.watch(root).and_then(|mut w| w.arm().map(|_| w)) {
         Ok(w) => {
             c.dir_watches.fetch_add(1, SeqCst);
             watch.w = Some(w);

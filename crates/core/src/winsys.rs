@@ -171,6 +171,15 @@ impl DirWatch {
         Ok(Self { dir, event, ov, buf: Box::new([0u32; DIR_BUF_WORDS]), pending: false, subtree, filter })
     }
 
+    /// Issue the read now (on the calling thread) if none is pending.
+    pub(crate) fn ensure_armed(&mut self) -> io::Result<()> {
+        if self.pending {
+            Ok(())
+        } else {
+            self.arm()
+        }
+    }
+
     fn arm(&mut self) -> io::Result<()> {
         // The event is manual-reset: clear it before the next read.
         self.ov.Internal = 0;
