@@ -178,7 +178,10 @@ fn main() {
         .setup(move |app| {
             let dir = app.path().app_config_dir()?;
             let store = SettingsStore::new(dir);
-            let (current, _recovery) = store.load();
+            let (current, recovery) = store.load();
+            if let Some(r) = recovery {
+                eprintln!("settings: {r:?}");
+            }
             let (game_path, show_as_offline) = (current.game_path.clone(), current.show_as_offline);
             app.manage(AppSettings { store, current: Mutex::new(current) });
 
@@ -201,8 +204,12 @@ fn main() {
             app.manage(session);
             tauri::async_runtime::spawn_blocking(move || {
                 let root = game::find_install(game_path.as_deref().map(Path::new), &Places::from_env());
-                if let Err(e) = services.watch(root) {
-                    eprintln!("game folder cannot be watched: {e}");
+                // stderr only (no path: it holds the user's name).
+                let found = root.is_some();
+                match services.watch(root) {
+                    Ok(()) if found => eprintln!("game folder found and watched (manual: {})", game_path.is_some()),
+                    Ok(()) => eprintln!("no game folder found (manual: {})", game_path.is_some()),
+                    Err(e) => eprintln!("game folder cannot be watched: {e}"),
                 }
             });
 

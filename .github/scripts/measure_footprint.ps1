@@ -339,7 +339,8 @@ $gameThreadNames = @('asop-gamelog', 'asop-presence')
 
 function Names([uint32]$procId) { @([Fp]::ThreadNames($procId)) }
 
-$app = Start-Process -FilePath $exePath -PassThru
+$appStderr = Join-Path ([IO.Path]::GetTempPath()) 'asop-player-stderr.txt'
+$app = Start-Process -FilePath $exePath -PassThru -RedirectStandardError $appStderr
 $root = [uint32]$app.Id
 try {
   # ---- Phase 1: idle in tray --------------------------------------------
@@ -442,7 +443,11 @@ try {
   Write-Host "==== Fake game ===="
   $g = [ordered]@{}
   $result.game = $g
+  Write-Host "App stderr: $(Get-Content -Raw $appStderr -ErrorAction SilentlyContinue)"
+  Write-Host "Settings folder: $((Get-ChildItem $settingsDir | ForEach-Object { "$($_.Name) ($($_.Length) B)" }) -join ', ')"
+  Write-Host "settings.json: $(Get-Content -Raw (Join-Path $settingsDir 'settings.json'))"
   $names = Names $root
+  Write-Host "Thread names before the game: [$($names -join '|')]"
   $g.threads_before = $names.Count
   $g.named_before = @($names | Where-Object { $_ -like 'asop-*' })
   Check 'game closed: watcher armed' (@($names | Where-Object { $_ -eq 'asop-game-watch' }).Count -eq 1) "named threads: $($g.named_before -join ', ')"
@@ -459,6 +464,7 @@ try {
   }
   $g.start_detected_seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
   $g.named_in_game = @($names | Where-Object { $_ -like 'asop-*' })
+  Write-Host "Thread names in game: [$($names -join '|')]; fake game pid $($game.Id) alive=$(-not $game.HasExited)"
   Check 'game start: reader and presence threads up' $seen "after $($g.start_detected_seconds) s: $($g.named_in_game -join ', ')"
 
   # Writer in its own process (not in the app's tree): synthetic lines only.
