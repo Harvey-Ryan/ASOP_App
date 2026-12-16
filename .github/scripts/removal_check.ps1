@@ -26,7 +26,12 @@ function Check([string]$name, [bool]$ok) {
   if ($ok) { "[PASS] $name" } else { "[FAIL] $name"; $script:failed++ }
 }
 
-function Has-Credential { [bool]((& cmdkey.exe "/list:$target") -match [regex]::Escape($target)) }
+# cmdkey's header line names the target even when nothing is stored, so look
+# for the credential's own "Target:" line.
+function Has-Credential {
+  $out = @(& cmdkey.exe "/list:$target")
+  [bool]($out | Where-Object { $_ -match '^\s*Target:' -and $_ -match [regex]::Escape($target) })
+}
 
 function Plant-Files {
   New-Item -ItemType Directory -Force -Path $config, (Join-Path $local 'EBWebView\Default') | Out-Null
