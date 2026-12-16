@@ -308,7 +308,7 @@ $rows | Select-Object $cols | Export-Csv -NoTypeInformation -Path $Csv
 
 # Where did committed private memory grow (cycle 1 -> last, and 10 -> last)?
 $d = [System.Collections.Generic.List[string]]::new()
-function Diff($a, $b, [string]$name) {
+function Show-MemDiff($a, $b, [string]$name) {
   $d.Add("== Committed private memory by allocation base: $name ==")
   $heapSet = [System.Collections.Generic.HashSet[uint64]]::new(); foreach ($hh in $b._heaps) { [void]$heapSet.Add($hh) }
   $keys = [System.Collections.Generic.HashSet[uint64]]::new(); foreach ($k in $a._commit.Keys) { [void]$keys.Add($k) }; foreach ($k in $b._commit.Keys) { [void]$keys.Add($k) }
@@ -327,9 +327,9 @@ function Diff($a, $b, [string]$name) {
   $d.Add("heaps: $($a._heaps.Count) -> $($b._heaps.Count)")
 }
 $last = $rows[$rows.Count - 1]
-Diff ($rows[0]) ($last) "idle(0) -> cycle $Cycles"
-Diff ($rows[1]) ($last) "cycle 1 -> cycle $Cycles"
-if ($rows.Count -gt 21) { Diff ($rows[20]) ($last) "cycle 20 -> cycle $Cycles" }
+Show-MemDiff ($rows[0]) ($last) "idle(0) -> cycle $Cycles"
+Show-MemDiff ($rows[1]) ($last) "cycle 1 -> cycle $Cycles"
+if ($rows.Count -gt 21) { Show-MemDiff ($rows[20]) ($last) "cycle 20 -> cycle $Cycles" }
 # Handles by type per cycle, and the handles that appeared between cycle 1 and the last.
 $types = @($rows | ForEach-Object { $_._bytype.Keys } | Sort-Object -Unique)
 $d.Add('== Handles by type (idle, cycle 1, 10, 20, 30, 40, last) ==')
