@@ -12,11 +12,13 @@
 //! without polling while it is closed:
 //!
 //! - Game closed: ONE thread blocked in ONE `ReadDirectoryChangesW` on the
-//!   install root (subtree, file-name changes only). The game creates a new
-//!   `<channel>\Game.log` as it starts (the old one is moved to
-//!   `logbackups`); that event, and only an event, makes the watcher take one
-//!   look at the process list for `StarCitizen.exe` (a few looks over 3 s
-//!   right after a new Game.log, in case the process list lags).
+//!   install root (subtree; file-name, size and last-write changes). The
+//!   game creates a new `<channel>\Game.log` as it starts (the old one is
+//!   moved to `logbackups`) and writes to it; a change to a
+//!   `<channel>\Game.log`, and only that, makes the watcher take one look at
+//!   the process list for `StarCitizen.exe` (a few looks over 3 s right after
+//!   a NEW Game.log, in case the process list lags). Other changes under the
+//!   root (a launcher patch) wake the thread only to be ignored: no look.
 //! - Game running: the same thread opens the game process with `SYNCHRONIZE`
 //!   (plus the limited query right for its exe path) and blocks in
 //!   `WaitForMultipleObjects` on it and the stop event. Exit is an OS event.
@@ -305,7 +307,8 @@ pub trait GameProcess: Send {
 
 /// What the watcher needs from the OS. [`system`] is the real one.
 pub trait GameOs: Send + Sync + 'static {
-    /// Start watching `root` and its subfolders for file-name changes.
+    /// Start watching `root` and its subfolders for file-name, size and
+    /// last-write changes.
     fn watch(&self, root: &Path) -> io::Result<Box<dyn DirWatch>>;
     /// One look at the process list.
     fn find_game(&self) -> Option<Found>;
@@ -322,7 +325,9 @@ pub const ACTION_RENAMED_NEW: u32 = 5;
 mod real {
     use super::*;
     use crate::winsys;
-    use windows_sys::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_FILE_NAME;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+    };
 
     pub(super) struct Os;
 
@@ -348,7 +353,10 @@ mod real {
 
     impl GameOs for Os {
         fn watch(&self, root: &Path) -> io::Result<Box<dyn DirWatch>> {
-            Ok(Box::new(Watch(winsys::DirWatch::open(root, true, FILE_NOTIFY_CHANGE_FILE_NAME)?)))
+            // Size and last-write too: covers a game build that truncates
+            // Game.log in place instead of creating a new one.
+            let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+            Ok(Box::new(Watch(winsys::DirWatch::open(root, true, filter)?)))
         }
         fn find_game(&self) -> Option<Found> {
             winsys::processes_named(GAME_EXE).into_iter().next().map(|pid| Found { pid })
@@ -1105,6 +1113,21 @@ pub(crate) mod tests {
         let looks = w.looks();
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(w.looks(), looks, "looking after exit");
+
+        // A game build that truncates Game.log in place (no new file): the
+        // size / last-write change is seen too.
+        let mut child = fake_game(&root);
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(root.join("LIVE").join("Game.log")).unwrap();
+            f.write_all(b"<2026-12-15T11:00:00.000Z> Log started\n").unwrap();
+        }
+        assert!(eventually(Duration::from_secs(10), || ev.lock().unwrap().len() == 3), "in-place start not seen");
+        assert!(matches!(&ev.lock().unwrap()[2], GameEvent::Started(r) if r.pid == child.id()));
+        child.kill().unwrap();
+        let _ = child.wait();
+        assert!(eventually(Duration::from_secs(10), || ev.lock().unwrap().len() == 4));
+        assert_eq!(ev.lock().unwrap()[3], GameEvent::Stopped);
 
         // Already running when the watcher starts.
         drop(w);
