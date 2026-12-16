@@ -328,9 +328,7 @@ function Show-MemDiff($a, $b, [string]$name) {
   $d.Add("heaps: $($a._heaps.Count) -> $($b._heaps.Count)")
 }
 $last = $rows[$rows.Count - 1]
-Show-MemDiff ($rows[0]) ($last) "idle(0) -> cycle $Cycles"
-Show-MemDiff ($rows[1]) ($last) "cycle 1 -> cycle $Cycles"
-if ($rows.Count -gt 21) { Show-MemDiff ($rows[20]) ($last) "cycle 20 -> cycle $Cycles" }
+try {
 # Handles by type per cycle, and the handles that appeared between cycle 1 and the last.
 $types = @($rows | ForEach-Object { $_._bytype.Keys } | Sort-Object -Unique)
 $d.Add('== Handles by type (idle, cycle 1, 10, 20, 30, 40, last) ==')
@@ -347,6 +345,12 @@ foreach ($hv in ($new | Sort-Object)) {
   $nm = if ($nameable -contains $tn) { [Wc]::HandleName($root, $hv) } else { '(not queried)' }
   $d.Add(('0x{0:X} {1} {2}' -f $hv, $tn, $nm))
 }
+} catch { $d.Add("handle summary failed: $_") }
+try {
+Show-MemDiff ($rows[0]) ($last) "idle(0) -> cycle $Cycles"
+Show-MemDiff ($rows[1]) ($last) "cycle 1 -> cycle $Cycles"
+if ($rows.Count -gt 21) { Show-MemDiff ($rows[20]) ($last) "cycle 20 -> cycle $Cycles" }
+} catch { $d.Add("memory diff failed: $_") }
 $d.Add("modules at end: $($rows[$rows.Count - 1]._modules -join ', ')")
 $d | Set-Content -Encoding utf8 $Details
 $d | ForEach-Object { Write-Host $_ }
