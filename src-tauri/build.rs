@@ -35,6 +35,21 @@ const COMMANDS: &[&str] = &[
     "notices_list",
     "get_alerts",
     "set_alert",
+    "sos_status",
+    "sos_prepare",
+    "sos_send",
+    "sos_update",
+    "sos_cancel",
+    "sos_on_my_way",
+    "party_status",
+    "party_create",
+    "party_join",
+    "party_leave",
+    "party_end",
+    "party_set_private",
+    "party_member",
+    "party_take_out",
+    "party_answer",
 ];
 
 fn main() {

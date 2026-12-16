@@ -71,11 +71,30 @@ pub enum Area {
     Roles,
     /// Org notices.
     Notices,
+    /// SOS help calls from org mates, and "on my way" to the player's own
+    /// call. On by default and independent of every other switch.
+    Sos,
+    /// Party invites, join requests and party notes.
+    Party,
+    /// SOS calls from allied servers. Stored now; takes effect once ASOP
+    /// shows allies' calls (a server-side change: ASOP decides who sees a
+    /// call, the app only filters what it is given).
+    Allies,
 }
 
 impl Area {
     /// Every area, in the order the UI lists them.
-    pub const ALL: [Area; 6] = [Area::Events, Area::Jobs, Area::Market, Area::Loot, Area::Roles, Area::Notices];
+    pub const ALL: [Area; 9] = [
+        Area::Events,
+        Area::Jobs,
+        Area::Market,
+        Area::Loot,
+        Area::Roles,
+        Area::Notices,
+        Area::Sos,
+        Area::Party,
+        Area::Allies,
+    ];
 
     /// The wire name (`"events"`, ...).
     pub fn as_str(self) -> &'static str {
@@ -86,6 +105,9 @@ impl Area {
             Self::Loot => "loot",
             Self::Roles => "roles",
             Self::Notices => "notices",
+            Self::Sos => "sos",
+            Self::Party => "party",
+            Self::Allies => "allies",
         }
     }
 
@@ -95,8 +117,8 @@ impl Area {
     }
 }
 
-/// Per-area alert switches. Defaults (product spec): events and org notices
-/// on, the rest off.
+/// Per-area alert switches. Defaults (product spec): events, org notices,
+/// SOS, party and allies' SOS on, the rest off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Alerts {
@@ -112,11 +134,17 @@ pub struct Alerts {
     pub roles: bool,
     /// Org notices.
     pub notices: bool,
+    /// SOS calls (on by default; works with every other switch off).
+    pub sos: bool,
+    /// Party invites and requests.
+    pub party: bool,
+    /// SOS calls from allied servers (takes effect once ASOP supports it).
+    pub allies: bool,
 }
 
 impl Default for Alerts {
     fn default() -> Self {
-        Self { events: true, jobs: false, market: false, loot: false, roles: false, notices: true }
+        Self { events: true, jobs: false, market: false, loot: false, roles: false, notices: true, sos: true, party: true, allies: true }
     }
 }
 
@@ -130,6 +158,9 @@ impl Alerts {
             Area::Loot => self.loot,
             Area::Roles => self.roles,
             Area::Notices => self.notices,
+            Area::Sos => self.sos,
+            Area::Party => self.party,
+            Area::Allies => self.allies,
         }
     }
 
@@ -142,6 +173,9 @@ impl Alerts {
             Area::Loot => &mut self.loot,
             Area::Roles => &mut self.roles,
             Area::Notices => &mut self.notices,
+            Area::Sos => &mut self.sos,
+            Area::Party => &mut self.party,
+            Area::Allies => &mut self.allies,
         };
         *slot = on;
     }
@@ -521,11 +555,16 @@ mod tests {
         assert_eq!(rec, None);
         assert_eq!(s.selected_guild, None);
         let on: Vec<Area> = Area::ALL.into_iter().filter(|a| s.alerts.get(*a)).collect();
-        assert_eq!(on, [Area::Events, Area::Notices], "defaults: events and org notices on, the rest off");
+        assert_eq!(
+            on,
+            [Area::Events, Area::Notices, Area::Sos, Area::Party, Area::Allies],
+            "defaults: events, org notices, SOS, party and allies' SOS on, the rest off"
+        );
         // A partial alerts object keeps defaults for the missing areas.
         fs::write(st.path(), r#"{"schema_version":1,"alerts":{"loot":true,"events":false}}"#).unwrap();
         let (s, _) = st.load();
         assert!(s.alerts.loot && !s.alerts.events && s.alerts.notices && !s.alerts.jobs);
+        assert!(s.alerts.sos && s.alerts.party && s.alerts.allies, "SOS defaults on in a file written before it existed");
         // Round trip every switch.
         let mut s = Settings::default();
         s.set_selected_guild(Some("1100000000000000919")).unwrap();
@@ -535,7 +574,7 @@ mod tests {
         st.save(&s).unwrap();
         assert_eq!(st.load(), (s.clone(), None));
         let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(st.path()).unwrap()).unwrap();
-        assert_eq!(v["alerts"], serde_json::json!({"events":false,"jobs":true,"market":true,"loot":true,"roles":true,"notices":false}));
+        assert_eq!(v["alerts"], serde_json::json!({"events":false,"jobs":true,"market":true,"loot":true,"roles":true,"notices":false,"sos":false,"party":false,"allies":false}));
         // Bad ids refused, and reset on load.
         for bad in ["", "../x", "a/b", "a b", "a%2f", &"a".repeat(65)] {
             assert!(matches!(s.clone().set_selected_guild(Some(bad)), Err(SettingsError::BadId)), "{bad:?}");
@@ -552,7 +591,7 @@ mod tests {
             assert_eq!(Area::parse(a.as_str()), Some(a));
             assert_eq!(serde_json::to_value(a).unwrap(), a.as_str());
         }
-        for bad in ["", "Events", "sos", "events ", "all"] {
+        for bad in ["", "Events", "SOS", "events ", "all", "ally"] {
             assert_eq!(Area::parse(bad), None, "{bad:?}");
         }
     }

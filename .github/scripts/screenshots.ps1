@@ -100,7 +100,7 @@ function Stats([System.Drawing.Bitmap]$bmp, [string]$accent) {
   [pscustomobject]@{ Top = $top; Distinct = $counts.Count; Accent = $acc }
 }
 
-$views = 'home', 'events', 'jobs', 'market', 'loot', 'notices', 'settings'
+$views = 'home', 'events', 'jobs', 'market', 'loot', 'notices', 'settings', 'sos', 'party'
 $failed = @()
 try {
   Stop-App

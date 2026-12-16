@@ -33,6 +33,19 @@
 //! opens with `subscribe_updates`. The channel and the server-tag map are
 //! dropped when the window is destroyed.
 //!
+//! SOS and party (core `sos`, `party`): the UI may read the SOS view, ask
+//! for a confirm token (`sos_prepare`) and send an SOS only with it
+//! (`sos_send`; refused in Rust without it), update or cancel its own call,
+//! say "on my way", and read and run the Party panel. While the player is in
+//! a party, ONE heartbeat thread runs (the app's only timer); it stops on
+//! leave, end, taken out, sign-out and Quit.
+//!
+//! Notifications (core `notify`, `toast`): ONE hub turns alert-stream
+//! notices into at most one fetch per kind (on Tauri's blocking pool) and
+//! shows Windows toasts by the per-area switches; SOS is on by default and
+//! independent of the rest. A click opens the window on that view; "On my
+//! way" on an SOS toast answers the call.
+//!
 //! Command line:
 //! - `--open-window`: open the main window right away. If an instance is
 //!   already running, that instance opens its window and this one exits.
@@ -40,6 +53,9 @@
 //!   without clicking the tray; it does nothing the tray "Open" item cannot.
 
 use asop_core::asop::Client;
+use asop_core::notify::{parse_activation, Activation, Fetch, Hub, Sink};
+use asop_core::party::{Party, PartyConfig, PartyPanel};
+use asop_core::sos::{HelpPanel, LiveSource, Sos, SosConfig, SosDraft};
 use asop_core::auth::{self, SignInPrompt};
 use asop_core::game::{self, Places, Timing};
 use asop_core::presence::{GameServices, PresenceConfig, PresenceStatus};
@@ -49,7 +65,7 @@ use asop_core::views::{self, Done, Filter, Push, Source, UiError, UiResult};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::Channel;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -60,7 +76,34 @@ const OPEN_FLAG: &str = "--open-window";
 
 struct AppSettings {
     store: SettingsStore,
-    current: Mutex<Settings>,
+    current: Arc<Mutex<Settings>>,
+}
+
+/// SOS, party and the notification hub, made once in `setup`.
+struct Live {
+    sos: Arc<Sos>,
+    hub: Arc<Hub>,
+}
+
+/// Late-bound [`Live`] for callbacks made before it exists (stream notices,
+/// toast clicks).
+type LiveCell = Arc<OnceLock<Live>>;
+
+/// Run the hub's fetches for a notice on Tauri's blocking pool.
+fn run_fetches(cell: &LiveCell, fetches: Vec<Fetch>) {
+    let Some(l) = cell.get() else { return };
+    for f in fetches {
+        let (hub, sos) = (l.hub.clone(), l.sos.clone());
+        tauri::async_runtime::spawn_blocking(move || hub.run(f, &sos));
+    }
+}
+
+/// No toasts (non-Windows builds; the app ships for Windows only).
+#[cfg(not(windows))]
+struct NoToasts;
+#[cfg(not(windows))]
+impl Sink for NoToasts {
+    fn show(&self, _: &asop_core::notify::Toast) {}
 }
 
 /// The open main window's update channel, if any. Emptied when the window
@@ -74,6 +117,9 @@ impl PushSlot {
         if let Some(ch) = ch {
             let _ = ch.send(p);
         }
+    }
+    fn is_open(&self) -> bool {
+        self.0.lock().map(|g| g.is_some()).unwrap_or(false)
     }
     fn set(&self, ch: Option<Channel<Push>>) {
         if let Ok(mut g) = self.0.lock() {
@@ -225,7 +271,7 @@ fn get_alerts(settings: State<'_, AppSettings>) -> UiResult<Alerts> {
 }
 
 /// Switch one area's alerts on or off (`area`: events, jobs, market, loot,
-/// roles, notices). Returns every switch.
+/// roles, notices, sos, party, allies). Returns every switch.
 #[tauri::command]
 fn set_alert(area: String, on: bool, settings: State<'_, AppSettings>) -> UiResult<Alerts> {
     let a = Area::parse(&area).ok_or_else(UiError::invalid)?;
@@ -235,6 +281,87 @@ fn set_alert(area: String, on: bool, settings: State<'_, AppSettings>) -> UiResu
     })
     .map(|s| s.alerts)
 }
+
+// ── SOS and party ───────────────────────────────────────────────────────────
+
+/// The SOS view: the player's call and the calls they can see. `force`
+/// asks ASOP even if it said "not enabled" a moment ago.
+#[tauri::command]
+async fn sos_status(force: bool, live: State<'_, Arc<Sos>>) -> UiResult<HelpPanel> {
+    let sos = live.inner().clone();
+    blocking(move || sos.help_view(force)).await
+}
+
+/// Step 1 of an SOS: a one-time confirm token and what the call will carry.
+#[tauri::command]
+fn sos_prepare(open_call: bool, live: State<'_, Arc<Sos>>) -> UiResult<SosDraft> {
+    live.prepare(open_call)
+}
+
+/// Step 2: send the SOS. Refused unless `token` is the one `sos_prepare`
+/// just gave (once only).
+#[tauri::command]
+async fn sos_send(token: String, kind: String, place: String, ship: String, share_handle: bool, live: State<'_, Arc<Sos>>) -> UiResult<Done> {
+    let sos = live.inner().clone();
+    blocking(move || sos.send(&token, &kind, &place, &ship, share_handle)).await
+}
+
+/// Change the player's open SOS.
+#[tauri::command]
+async fn sos_update(kind: String, place: String, ship: String, live: State<'_, Arc<Sos>>) -> UiResult<Done> {
+    let sos = live.inner().clone();
+    blocking(move || sos.update(&kind, &place, &ship)).await
+}
+
+/// Cancel the player's SOS.
+#[tauri::command]
+async fn sos_cancel(live: State<'_, Arc<Sos>>) -> UiResult<Done> {
+    let sos = live.inner().clone();
+    blocking(move || sos.cancel()).await
+}
+
+/// "On my way" to a call.
+#[tauri::command]
+async fn sos_on_my_way(call_id: String, live: State<'_, Arc<Sos>>) -> UiResult<Done> {
+    let sos = live.inner().clone();
+    blocking(move || sos.on_my_way(&call_id)).await
+}
+
+/// The Party panel (also starts or stops the heartbeat to match ASOP).
+#[tauri::command]
+async fn party_status(force: bool, live: State<'_, Arc<Sos>>) -> UiResult<PartyPanel> {
+    let sos = live.inner().clone();
+    blocking(move || sos.party_view(force)).await
+}
+
+macro_rules! party_command {
+    ($(#[$doc:meta])* $name:ident ( $($arg:ident : $ty:ty),* ) => |$sos:ident| $body:expr) => {
+        $(#[$doc])*
+        #[tauri::command]
+        async fn $name($($arg: $ty,)* live: State<'_, Arc<Sos>>) -> UiResult<Done> {
+            let $sos = live.inner().clone();
+            blocking(move || $body).await
+        }
+    };
+}
+
+party_command!(/// Make a party (private: joining asks the leader).
+    party_create(private: bool) => |s| s.party_create(private));
+party_command!(/// Join a party by its code (ABC-DEF).
+    party_join(code: String) => |s| s.party_join(&code));
+party_command!(/// Leave the party.
+    party_leave() => |s| s.party_leave());
+party_command!(/// End the party for everyone (leader).
+    party_end() => |s| s.party_end());
+party_command!(/// Make the party private or open (leader).
+    party_set_private(private: bool) => |s| s.party_set_private(private));
+party_command!(/// A leader action on a member (by the panel's member reference):
+    /// `lead`, `squad` (with `squad`), `squadLead`, `notSquadLead`.
+    party_member(member: String, action: String, squad: Option<String>) => |s| s.party_member(&member, &action, squad.as_deref()));
+party_command!(/// Take a member out (leader).
+    party_take_out(member: String) => |s| s.party_take_out(&member));
+party_command!(/// Accept or decline an invite or a join request.
+    party_answer(ask_id: String, yes: bool) => |s| s.party_answer(&ask_id, yes));
 
 /// Current theme id.
 #[tauri::command]
@@ -325,16 +452,27 @@ static OPENING: AtomicBool = AtomicBool::new(false);
 /// does not know yet and is dropped: the window would stay open with its web
 /// view running. Hidden during that gap, there is no X for anyone to press.
 fn open_main_window(app: &AppHandle) {
+    open_main_window_at(app, None);
+}
+
+/// Open the main window on `view` (a toast click). An open window is told to
+/// show it over the update channel; a new one starts on it.
+fn open_main_window_at(app: &AppHandle, view: Option<&'static str>) {
     if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        if let (Some(view), Some(slot)) = (view, app.try_state::<PushSlot>()) {
+            if slot.is_open() {
+                slot.send(Push::Open { view });
+            }
+        }
         return;
     }
     if OPENING.swap(true, Ordering::SeqCst) {
         return; // the window under construction is shown when its build returns
     }
-    let built = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App(main_page().into()))
+    let built = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App(main_page(view).into()))
         .title("ASOP Player")
         .inner_size(960.0, 640.0)
         .min_inner_size(640.0, 420.0)
@@ -353,16 +491,63 @@ fn open_main_window(app: &AppHandle) {
 
 /// The main window's page. The CI-only `ui-demo` build can open one view
 /// (`--demo-view=<name>`, a fixed list) for screenshots.
-fn main_page() -> String {
+fn main_page(view: Option<&'static str>) -> String {
     #[cfg(feature = "ui-demo")]
     {
-        const VIEWS: [&str; 7] = ["home", "events", "jobs", "market", "loot", "notices", "settings"];
         let want = std::env::args().find_map(|a| a.strip_prefix("--demo-view=").map(str::to_owned));
-        if let Some(v) = want.filter(|v| VIEWS.contains(&v.as_str())) {
+        if let Some(v) = want.filter(|v| asop_core::notify::VIEWS.contains(&v.as_str())) {
             return format!("index.html#{v}");
         }
     }
-    "index.html".to_owned()
+    match view {
+        Some(v) => format!("index.html#{v}"),
+        None => "index.html".to_owned(),
+    }
+}
+
+/// What a toast click asked for (checked by `parse_activation`).
+fn on_toast_click(app: &AppHandle, cell: &LiveCell, arg: &str) {
+    let Some(a) = parse_activation(arg) else { return };
+    let view = match a {
+        Activation::Open(v) => v,
+        Activation::OnMyWay(id) => {
+            if let Some(l) = cell.get() {
+                let sos = l.sos.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(e) = sos.on_my_way(&id) {
+                        eprintln!("on my way from a toast: {}", e.code);
+                    }
+                });
+            }
+            "sos"
+        }
+    };
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || open_main_window_at(&h, Some(view)));
+}
+
+/// CI only (`ui-demo`, Windows): `--demo-toast=<file>` shows the demo SOS
+/// calls as real toasts through the hub, then writes what Windows reports
+/// (notification setting, toasts of this app in the Action Center) to
+/// `<file>`, for the workflow to check.
+#[cfg(all(windows, feature = "ui-demo"))]
+fn demo_toast_check(toasts: &Arc<asop_core::toast::WinToasts>, cell: &LiveCell) {
+    let Some(out) = std::env::args().find_map(|a| a.strip_prefix("--demo-toast=").map(std::path::PathBuf::from)) else { return };
+    let (toasts, cell) = (toasts.clone(), cell.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let before = toasts.check();
+        if let Some(l) = cell.get() {
+            l.hub.run(Fetch::Help, &l.sos);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let after = toasts.check();
+        let line = format!(
+            "setting={} before={:?} after={:?}\n",
+            after.setting, before.in_action_center, after.in_action_center
+        );
+        let _ = std::fs::write(out, line);
+    });
 }
 
 fn main() {
@@ -398,7 +583,22 @@ fn main() {
             roles_list,
             notices_list,
             get_alerts,
-            set_alert
+            set_alert,
+            sos_status,
+            sos_prepare,
+            sos_send,
+            sos_update,
+            sos_cancel,
+            sos_on_my_way,
+            party_status,
+            party_create,
+            party_join,
+            party_leave,
+            party_end,
+            party_set_private,
+            party_member,
+            party_take_out,
+            party_answer
         ])
         // The window and its web view are destroyed on close: drop what was
         // held for it (the update channel, the server tags).
@@ -422,15 +622,22 @@ fn main() {
                 eprintln!("settings: {r:?}");
             }
             let (game_path, show_as_offline) = (current.game_path.clone(), current.show_as_offline);
-            app.manage(AppSettings { store, current: Mutex::new(current) });
+            let shared = Arc::new(Mutex::new(current));
+            app.manage(AppSettings { store, current: shared.clone() });
 
             // Notices ("refetch events/loot/...") go to the open main window,
-            // if any, as "fetch these views again".
+            // if any, as "fetch these views again", and to the notification
+            // hub (once it exists, below).
             let slot = PushSlot::default();
             let to_window = slot.clone();
+            let cell: LiveCell = Arc::default();
+            let to_hub = cell.clone();
             let session = Session::new(Client::production(), auth::default_store(), move |notice| {
                 if let Some(p) = views::push_for(notice) {
                     to_window.send(p);
+                }
+                if let Some(l) = to_hub.get() {
+                    run_fetches(&to_hub, l.hub.wanted(notice));
                 }
             });
             if let Err(e) = session.restore() {
@@ -448,6 +655,65 @@ fn main() {
             app.manage(services.clone());
             let to_window = slot.clone();
             session.add_status_listener(move |_| to_window.send(Push::Auth));
+
+            // Notifications: ONE hub, Windows toasts as its sink.
+            let handle = app.handle().clone();
+            let clicks = cell.clone();
+            #[cfg(windows)]
+            let toasts = Arc::new(asop_core::toast::WinToasts::new(move |arg| on_toast_click(&handle, &clicks, arg)));
+            #[cfg(windows)]
+            let sink: Arc<dyn Sink> = toasts.clone();
+            #[cfg(not(windows))]
+            let sink: Arc<dyn Sink> = {
+                let _ = (handle, clicks);
+                Arc::new(NoToasts)
+            };
+            let switches = shared.clone();
+            let hub = Arc::new(Hub::new(sink, move || switches.lock().map(|s| s.alerts).unwrap_or_default()));
+
+            // Party: the heartbeat's answers go to the hub (invites) and the
+            // window (refetch the Party view). "Away" = the game is closed.
+            let game = services.clone();
+            let beat_hub = hub.clone();
+            let beat_window = slot.clone();
+            #[cfg(not(feature = "ui-demo"))]
+            let party_session = Some(session.clone());
+            #[cfg(feature = "ui-demo")]
+            let party_session: Option<Session> = None;
+            let party = Party::new(
+                party_session,
+                move || !game.presence().status().game.running,
+                move |ps| {
+                    beat_hub.show_all(&beat_hub.party_toasts(ps));
+                    beat_window.send(Push::Refetch { areas: vec!["party"] });
+                },
+                PartyConfig::default(),
+            );
+            #[cfg(not(feature = "ui-demo"))]
+            let live_src: Arc<dyn LiveSource> = Arc::new(session.clone());
+            #[cfg(feature = "ui-demo")]
+            let live_src: Arc<dyn LiveSource> = Arc::new(asop_core::demo::Demo);
+            let game = services.clone();
+            let sos = Arc::new(Sos::new(live_src, move || game.presence().status().game, party, Some(&session), SosConfig::default()));
+            app.manage(sos.clone());
+            let _ = cell.set(Live { sos: sos.clone(), hub: hub.clone() });
+            // Signed in (now or later): one party fetch, so a party joined
+            // before an app restart gets its heartbeat back. Signed out:
+            // forget which toasts were shown.
+            let on_auth = cell.clone();
+            let watched = session.clone();
+            session.add_status_listener(move |_| {
+                if watched.is_signed_in() {
+                    run_fetches(&on_auth, vec![Fetch::Party]);
+                } else if let Some(l) = on_auth.get() {
+                    l.hub.clear();
+                }
+            });
+            if session.is_signed_in() {
+                run_fetches(&cell, vec![Fetch::Party]);
+            }
+            #[cfg(all(windows, feature = "ui-demo"))]
+            demo_toast_check(&toasts, &cell);
             #[cfg(not(feature = "ui-demo"))]
             let src: Arc<dyn Source> = Arc::new(session.clone());
             #[cfg(feature = "ui-demo")]
@@ -510,6 +776,11 @@ fn main() {
         RunEvent::Exit => {
             if let Some(g) = app.try_state::<Arc<GameServices>>() {
                 g.shutdown();
+            }
+            // The party heartbeat stops (ASOP keeps the player in the party
+            // for 15 minutes, room for a restart).
+            if let Some(s) = app.try_state::<Arc<Sos>>() {
+                s.party().stop();
             }
         }
         _ => {}

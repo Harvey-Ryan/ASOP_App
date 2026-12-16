@@ -8,10 +8,12 @@
 //! stream thread while signed in ([`session`]); and the game's
 //! ([`presence::GameServices`]): one watcher thread while an install folder
 //! is known, plus one Game.log reader and one presence thread only while the
-//! game runs.
+//! game runs; and the party's ([`party`]): one heartbeat thread only while
+//! the player is in a party.
 //!
-//! `unsafe` is denied everywhere except `auth::credman` (Credential Manager)
-//! and `winsys` (the watcher's and reader's kernel32 calls), Windows only.
+//! `unsafe` is denied everywhere except `auth::credman` (Credential Manager),
+//! `winsys` (the watcher's and reader's kernel32 calls) and `toast` (one
+//! registry write naming the app for Windows notifications), Windows only.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
@@ -25,9 +27,11 @@ pub mod jobs;
 pub mod modules;
 pub mod net;
 pub mod notify;
+pub mod party;
 pub mod presence;
 pub mod session;
 pub mod settings;
+pub mod sos;
 pub mod stream;
 pub mod update;
 pub mod views;
@@ -36,6 +40,9 @@ pub mod demo;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod winsys;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod toast;
 
 #[cfg(test)]
 mod contract_check;
