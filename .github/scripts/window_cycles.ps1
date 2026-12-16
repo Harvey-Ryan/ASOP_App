@@ -319,7 +319,8 @@ function Show-MemDiff($a, $b, [string]$name) {
   }
   $ch = @($ch)
   $new = @($ch | Where-Object { $_.before_kb -eq 0 }); $gone = @($ch | Where-Object { $_.after_kb -eq 0 })
-  $d.Add("changed bases: $($ch.Count); new: $($new.Count) (+$(($new | Measure-Object delta_kb -Sum).Sum) KB); gone: $($gone.Count) ($(($gone | Measure-Object delta_kb -Sum).Sum) KB); net $(($ch | Measure-Object delta_kb -Sum).Sum) KB")
+  $sum = { param($xs) $t = 0; foreach ($x in $xs) { $t += $x.delta_kb }; $t }
+  $d.Add("changed bases: $($ch.Count); new: $($new.Count) (+$(& $sum $new) KB); gone: $($gone.Count) ($(& $sum $gone) KB); net $(& $sum $ch) KB")
   $d.Add(($ch | Sort-Object delta_kb -Descending | Select-Object -First 25 | Format-Table -AutoSize | Out-String -Width 200))
   $ma = [System.Collections.Generic.HashSet[string]]::new([string[]]$a._modules); $mb = [System.Collections.Generic.HashSet[string]]::new([string[]]$b._modules)
   $d.Add("modules added: $((@($b._modules | Where-Object { -not $ma.Contains($_) })) -join ', ')")
