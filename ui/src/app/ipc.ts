@@ -370,6 +370,13 @@ export type Alerts = Record<AreaId, boolean>;
 export const getAlerts = () => call<Alerts>("get_alerts");
 export const setAlert = (area: AreaId, on: boolean) => call<Alerts>("set_alert", { area, on });
 
+// ── Reset and removal ────────────────────────────────────────────────────────
+
+/** Every setting back to its default; the sign-in is kept. */
+export const resetSettings = () => call<Done>("reset_settings");
+/** Sign out, delete everything the app stored on this PC, then quit. */
+export const removeAppData = () => call<Done>("remove_app_data", { confirm: "remove" });
+
 // ── Updates pushed by the app (no polling) ───────────────────────────────────
 
 export type Push = { type: "refetch"; areas: string[] } | { type: "auth" } | { type: "open"; view: string };
