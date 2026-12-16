@@ -3,7 +3,7 @@
 These files are verbatim copies from ASOP Terminal, the server this app talks to:
 
 - Source repo: `Harvey-Ryan/asop_terminal`, directory `packages/shared/openapi/`
-- Source commit: `7ef0ff0` (`master`, 2026-12-16, "server nickname in the desktop server list (#161)") plus ASOP Terminal branch `claude/project-thread-12ihkj` (adds `EventRow.guildIds`); re-pin from `master` once that merges
+- Source commit: `4cebda31900f389475a01108c2c404e7abc7b59d` (2026-12-16, "fix(desktop): list every server a shared event shows in (guildIds) (#162)")
 - Contract version: `desktop.json` `info.version` = **1.79.0**; `desktop-tabs.json` `info.version` = 1.0.0
 
 ASOP Terminal owns the contract. Do not edit these files here: a change goes into
