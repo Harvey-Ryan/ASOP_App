@@ -665,7 +665,7 @@ mod tests {
         assert!(puts(&r.mock).is_empty(), "sent before the debounce");
         assert!(eventually(T, || puts(&r.mock).len() == 1));
         assert_eq!(puts(&r.mock)[0], IN);
-        assert_eq!(r.svc.presence().status().sending, "live");
+        assert!(eventually(T, || r.svc.presence().status().sending == "live"));
         // Game.log facts reach GameInfo; the handle is not serialised.
         std::fs::OpenOptions::new().append(true).open(&log).and_then(|mut f| {
             use std::io::Write;
