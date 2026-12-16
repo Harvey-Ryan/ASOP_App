@@ -1,0 +1,62 @@
+{
+  "success": true,
+  "data": {
+    "serverNow": "2026-12-03T20:15:00.000Z",
+    "serversUnavailable": false,
+    "hiddenGuilds": 0,
+    "incoming": [
+      {
+        "tradeId": "clx7trade0001",
+        "guildId": "1100000000000000919",
+        "itemName": "Quantanium",
+        "quantityRequested": 6.5,
+        "other": { "discordId": "400000000000001002", "username": "Kestrel" },
+        "status": "PENDING",
+        "updatedAt": "2026-12-03T19:58:00.000Z",
+        "unread": 2,
+        "lastMessageAt": "2026-12-03T20:02:00.000Z",
+        "webUrl": "https://asop.example/dashboard/servers/1100000000000000919/marketplace"
+      },
+      {
+        "tradeId": "clx7trade0002",
+        "guildId": "1100000000000000919",
+        "itemName": "P4-AR Rifle",
+        "quantityRequested": 1,
+        "other": { "discordId": "400000000000001003", "username": "Ash" },
+        "status": "ACCEPTED",
+        "updatedAt": "2026-12-01T12:00:00.000Z",
+        "unread": 0,
+        "lastMessageAt": null,
+        "webUrl": "https://asop.example/dashboard/servers/1100000000000000919/marketplace"
+      }
+    ],
+    "outgoing": [
+      {
+        "tradeId": "clx7trade0003",
+        "guildId": "1200000000000000777",
+        "itemName": "Laranite",
+        "quantityRequested": 20,
+        "other": { "discordId": "400000000000001004", "username": "Moth" },
+        "status": "DECLINED",
+        "updatedAt": "2026-12-02T09:30:00.000Z",
+        "unread": 1,
+        "lastMessageAt": "2026-12-02T09:31:00.000Z",
+        "webUrl": "https://asop.example/dashboard/servers/1100000000000000919/marketplace"
+      },
+      {
+        "tradeId": "clx7trade0004",
+        "guildId": "1100000000000000919",
+        "itemName": "Medical Beacon Kit",
+        "quantityRequested": 2,
+        "other": { "discordId": "400000000000001005", "username": "Rook" },
+        "status": "PENDING",
+        "updatedAt": "2026-12-03T18:00:00.000Z",
+        "unread": 0,
+        "lastMessageAt": null,
+        "webUrl": "https://asop.example/dashboard/servers/1100000000000000919/marketplace"
+      }
+    ],
+    "pendingIncoming": 1,
+    "unreadTotal": 3
+  }
+}

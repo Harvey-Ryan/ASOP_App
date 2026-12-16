@@ -1,0 +1,1211 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ASOP overlay tabs (desktop + website glance reads, approved writes)",
+    "version": "1.0.0",
+    "description": "One read endpoint per area, used by the ASOP Overlay (bearer token, /api/desktop)\nand the website (session cookie, /api/me/glance). Both mounts run the same handler\nand return the same schema. Contract tests: apps/api (every response validated\nagainst this file), apps/web (types generated from it), smart-citizen-ASOP pytest\n(the app's parsers read these examples).\n\nReads are off unless DESKTOP_TABS=on (404 {code: \"not_enabled\"}). Every answer\ncarries serverNow, serversUnavailable and hiddenGuilds.\n\nWrites (approved by Ryan 2026-12-03: W1 jobs take/leave, W2 self-pick on my\nsnake-draft turn) are off unless DESKTOP_WRITES=on and DESKTOP_TABS=on, each have\ntheir own scope, need an Idempotency-Key header, run the website's own code, and\nwrite one DesktopActionLog row per attempt.\n"
+  },
+  "servers": [
+    {
+      "url": "/api"
+    }
+  ],
+  "security": [
+    {
+      "desktopToken": []
+    },
+    {
+      "sessionCookie": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "desktopToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "asopd_ token from the device-code sign-in. Scopes are listed per operation."
+      },
+      "sessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "connect.sid"
+      }
+    },
+    "parameters": {
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "8 to 64 characters [A-Za-z0-9-]; a repeat within 24 h answers the first result and writes nothing. The same key for a different change is 400 bad_request. A repeat sent while the first is still running waits up to 5 s, then gets 409 with no code (still being handled): try again with the same key.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{8,64}$"
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Refused",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": ["success", "error"],
+        "properties": {
+          "success": {
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "missing_scope",
+              "not_enabled",
+              "not_your_turn",
+              "job_full",
+              "already_taken",
+              "not_on_crew",
+              "gone",
+              "rate_limited",
+              "bad_request",
+              "no_model",
+              "unavailable",
+              "not_uploader"
+            ]
+          }
+        }
+      },
+      "Meta": {
+        "type": "object",
+        "required": ["serverNow", "serversUnavailable", "hiddenGuilds"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "serversUnavailable": {
+            "type": "boolean",
+            "description": "Discord could not list the person's servers or check a role; some servers are left out."
+          },
+          "hiddenGuilds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The person's ASOP servers left out (no viewer role, or the module is off)."
+          }
+        }
+      },
+      "Person": {
+        "type": "object",
+        "required": ["discordId", "username"],
+        "properties": {
+          "discordId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "DraftItem": {
+        "type": "object",
+        "required": ["itemId", "name", "quantity", "qualityLevel"],
+        "properties": {
+          "itemId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "qualityLevel": {
+            "type": ["integer", "null"]
+          }
+        }
+      },
+      "Draft": {
+        "type": "object",
+        "description": "An OPEN snake draft whose draft order includes the reader.",
+        "required": [
+          "sessionId",
+          "guildId",
+          "guildTag",
+          "eventId",
+          "eventName",
+          "myTurn",
+          "picksBeforeMe",
+          "round",
+          "totalRounds",
+          "itemsLeftCount",
+          "itemsLeft",
+          "pickPath"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "guildId": {
+            "type": "string"
+          },
+          "guildTag": {
+            "type": "string"
+          },
+          "eventId": {
+            "type": ["string", "null"]
+          },
+          "eventName": {
+            "type": ["string", "null"],
+            "description": "Event name, or the standalone session's name."
+          },
+          "myTurn": {
+            "type": "boolean",
+            "description": "Same rule as the website my-picks: the reader is the current picker (can be true before the draft starts)."
+          },
+          "picksBeforeMe": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "0 when it is the reader's turn in a started draft; null when the draft has not started or the reader has no pick left."
+          },
+          "round": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "totalRounds": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Event sessions: always 2 (the draft ends after draftOrder.length*2 picks, loot.ts); standalone: the session totalRounds."
+          },
+          "itemsLeftCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "itemsLeft": {
+            "type": "array",
+            "maxItems": 25,
+            "items": {
+              "$ref": "#/components/schemas/DraftItem"
+            }
+          },
+          "pickPath": {
+            "type": "string",
+            "description": "Path (under /api/desktop) of the W2 pick route for this draft, e.g. guilds/G/loot/sessions/S/pick."
+          }
+        }
+      },
+      "LootRow": {
+        "type": "object",
+        "required": ["itemName", "quantity", "winner", "mine", "delivered", "assignedAt"],
+        "properties": {
+          "itemName": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "winner": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "delivered": {
+            "type": ["boolean", "null"],
+            "description": "Only for the host server's event creators and managers; else null."
+          },
+          "assignedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          }
+        }
+      },
+      "LootOp": {
+        "type": "object",
+        "required": [
+          "sessionId",
+          "guildId",
+          "guildTag",
+          "eventId",
+          "eventName",
+          "status",
+          "completedAt",
+          "rows",
+          "more"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "guildId": {
+            "type": "string"
+          },
+          "guildTag": {
+            "type": "string"
+          },
+          "eventId": {
+            "type": ["string", "null"]
+          },
+          "eventName": {
+            "type": ["string", "null"]
+          },
+          "status": {
+            "enum": ["OPEN", "COMPLETED"]
+          },
+          "completedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "rows": {
+            "type": "array",
+            "maxItems": 30,
+            "items": {
+              "$ref": "#/components/schemas/LootRow"
+            }
+          },
+          "more": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Undelivered": {
+        "type": "object",
+        "required": ["guildId", "guildTag", "sessionId", "eventName", "itemName", "quantity", "winner", "assignedAt"],
+        "properties": {
+          "guildId": {
+            "type": "string"
+          },
+          "guildTag": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "eventName": {
+            "type": ["string", "null"]
+          },
+          "itemName": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "winner": {
+            "$ref": "#/components/schemas/Person"
+          },
+          "assignedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "LootTab": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Meta"
+          },
+          {
+            "type": "object",
+            "required": ["drafts", "wins", "lastOp", "undelivered", "canSeeUndelivered"],
+            "properties": {
+              "drafts": {
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "$ref": "#/components/schemas/Draft"
+                },
+                "description": "My turn first, then by picksBeforeMe."
+              },
+              "wins": {
+                "type": "array",
+                "maxItems": 20,
+                "description": "Items the reader won in the last 7 days, newest first.",
+                "items": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/LootRow"
+                    },
+                    {
+                      "type": "object",
+                      "required": ["guildTag", "eventName"],
+                      "properties": {
+                        "guildTag": {
+                          "type": "string"
+                        },
+                        "eventName": {
+                          "type": ["string", "null"]
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "lastOp": {
+                "description": "The newest loot session (7 days) of an event the reader signed up for (yes) or is in the draft order of; null when none.",
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/LootOp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "undelivered": {
+                "type": "array",
+                "maxItems": 30,
+                "items": {
+                  "$ref": "#/components/schemas/Undelivered"
+                },
+                "description": "Oldest first, all ages (no time window). Empty unless canSeeUndelivered."
+              },
+              "canSeeUndelivered": {
+                "type": "boolean",
+                "description": "The reader is an event creator or manager in at least one host server."
+              }
+            }
+          }
+        ]
+      },
+      "TradeRow": {
+        "type": "object",
+        "required": [
+          "tradeId",
+          "guildId",
+          "itemName",
+          "quantityRequested",
+          "other",
+          "status",
+          "updatedAt",
+          "unread",
+          "lastMessageAt",
+          "webUrl"
+        ],
+        "properties": {
+          "tradeId": {
+            "type": "string"
+          },
+          "guildId": {
+            "type": "string",
+            "description": "The listing's server."
+          },
+          "itemName": {
+            "type": "string"
+          },
+          "quantityRequested": {
+            "type": "number"
+          },
+          "other": {
+            "$ref": "#/components/schemas/Person"
+          },
+          "status": {
+            "enum": ["PENDING", "ACCEPTED", "DECLINED", "CANCELLED"]
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "unread": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lastMessageAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "webUrl": {
+            "type": "string"
+          }
+        }
+      },
+      "TradesTab": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Meta"
+          },
+          {
+            "type": "object",
+            "required": ["incoming", "outgoing", "pendingIncoming", "unreadTotal"],
+            "description": "Only trades the reader is buyer or seller of. Pending trades of any age, plus trades decided in the last 7 days. Message text is never sent. Same access as the website trades routes: signed in only, no viewer role or Marketplace switch; hiddenGuilds is always 0.",
+            "properties": {
+              "incoming": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "$ref": "#/components/schemas/TradeRow"
+                },
+                "description": "Requests on the reader's listings; PENDING first, then newest."
+              },
+              "outgoing": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "$ref": "#/components/schemas/TradeRow"
+                },
+                "description": "The reader's own requests, newest first."
+              },
+              "pendingIncoming": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unreadTotal": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        ]
+      },
+      "JobRow": {
+        "type": "object",
+        "required": [
+          "id",
+          "guildId",
+          "guildTag",
+          "kind",
+          "title",
+          "reward",
+          "location",
+          "whenText",
+          "slots",
+          "taken",
+          "poster",
+          "status",
+          "expiresAt",
+          "createdAt",
+          "crew",
+          "mine",
+          "canTake",
+          "webUrl"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "guildId": {
+            "type": "string",
+            "description": "The reader's server the job is seen through; W1 goes through it."
+          },
+          "guildTag": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": ["HAULING", "ESCORT", "MINING", "SALVAGE", "CRAFTING", "BOUNTY", "MEDICAL", "OTHER"]
+          },
+          "title": {
+            "type": "string"
+          },
+          "reward": {
+            "type": ["string", "null"]
+          },
+          "location": {
+            "type": ["string", "null"]
+          },
+          "whenText": {
+            "type": ["string", "null"]
+          },
+          "slots": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "taken": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "poster": {
+            "$ref": "#/components/schemas/Person"
+          },
+          "status": {
+            "enum": ["OPEN", "DONE", "CANCELLED", "EXPIRED"]
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "crew": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Person"
+            },
+            "description": "Filled for jobs the reader posted or crews; empty in open."
+          },
+          "mine": {
+            "enum": ["poster", "crew", "none"]
+          },
+          "canTake": {
+            "type": "boolean"
+          },
+          "webUrl": {
+            "type": "string"
+          }
+        }
+      },
+      "JobsTab": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Meta"
+          },
+          {
+            "type": "object",
+            "required": ["open", "posted", "crewing"],
+            "properties": {
+              "open": {
+                "type": "array",
+                "maxItems": 20,
+                "items": {
+                  "$ref": "#/components/schemas/JobRow"
+                },
+                "description": "OPEN, not expired, not full, not the reader's, visible through one of their servers (viewer + Job Board on). Newest first, one row per job."
+              },
+              "posted": {
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "$ref": "#/components/schemas/JobRow"
+                },
+                "description": "The reader's jobs: OPEN first, then closed in the last 7 days."
+              },
+              "crewing": {
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "$ref": "#/components/schemas/JobRow"
+                },
+                "description": "Jobs the reader is crew on: OPEN first, then closed ones (no age limit)."
+              }
+            }
+          }
+        ]
+      },
+      "WriteResult": {
+        "type": "object",
+        "required": ["success", "data"],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "data": {
+            "type": "object",
+            "required": ["serverNow", "auditRef"],
+            "properties": {
+              "serverNow": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "auditRef": {
+                "type": "string",
+                "description": "The DesktopActionLog row id, shown to the person as \"Ref\"."
+              },
+              "job": {
+                "$ref": "#/components/schemas/JobRow"
+              },
+              "draft": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Draft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "EventRole": {
+        "type": "object",
+        "required": ["key", "name", "count", "taken", "waiting", "forMe"],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "taken": {
+            "type": "integer"
+          },
+          "waiting": {
+            "type": "integer"
+          },
+          "forMe": {
+            "type": "boolean"
+          }
+        }
+      },
+      "EventRow": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "hostGuildId",
+          "hostName",
+          "hostTag",
+          "guildId",
+          "startTime",
+          "endTime",
+          "phase",
+          "startVersion",
+          "musterPoint",
+          "briefingSummary",
+          "vcNames",
+          "threadUrl",
+          "webUrl",
+          "briefingUrl",
+          "yes",
+          "maybe",
+          "slots",
+          "roles",
+          "mine",
+          "canChange"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "hostGuildId": {
+            "type": "string"
+          },
+          "hostName": {
+            "type": "string"
+          },
+          "hostTag": {
+            "type": "string"
+          },
+          "guildId": {
+            "type": "string"
+          },
+          "startTime": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endTime": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "phase": {
+            "enum": ["cancelled", "ended", "live", "soon", "upcoming"]
+          },
+          "startVersion": {
+            "type": "string"
+          },
+          "musterPoint": {
+            "type": ["string", "null"]
+          },
+          "briefingSummary": {
+            "type": ["string", "null"]
+          },
+          "vcNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "threadUrl": {
+            "type": ["string", "null"]
+          },
+          "webUrl": {
+            "type": "string"
+          },
+          "briefingUrl": {
+            "type": ["string", "null"]
+          },
+          "yes": {
+            "type": "integer"
+          },
+          "maybe": {
+            "type": "integer"
+          },
+          "slots": {
+            "type": ["integer", "null"]
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventRole"
+            }
+          },
+          "mine": {
+            "type": "object",
+            "required": ["status", "role", "roleName", "waitlistRole", "waitlistRoleName", "waitlistPlace"],
+            "properties": {
+              "status": {
+                "enum": ["yes", "maybe", "none"]
+              },
+              "role": {
+                "type": ["string", "null"]
+              },
+              "roleName": {
+                "type": ["string", "null"]
+              },
+              "waitlistRole": {
+                "type": ["string", "null"]
+              },
+              "waitlistRoleName": {
+                "type": ["string", "null"]
+              },
+              "waitlistPlace": {
+                "type": ["integer", "null"]
+              }
+            }
+          },
+          "canChange": {
+            "type": "boolean"
+          }
+        }
+      },
+      "EventsTab": {
+        "type": "object",
+        "description": "DesktopEventsDto (packages/shared/src/desktop.ts), unchanged since v1.68.0. Uses hiddenServers (not hiddenGuilds); kept for compatibility.",
+        "required": ["serverNow", "events", "more", "hiddenServers", "serversUnavailable"],
+        "properties": {
+          "serverNow": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventRow"
+            }
+          },
+          "more": {
+            "type": "integer"
+          },
+          "hiddenServers": {
+            "type": "integer"
+          },
+          "serversUnavailable": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/desktop/events": {
+      "get": {
+        "operationId": "eventsTab",
+        "summary": "Events tab (existing, v1.68.0)",
+        "security": [
+          {
+            "desktopToken": ["events:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/EventsTab"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/loot": {
+      "get": {
+        "operationId": "lootTab",
+        "security": [
+          {
+            "desktopToken": ["loot:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/LootTab"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/me/glance/loot": {
+      "get": {
+        "operationId": "lootTabWeb",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/paths/~1desktop~1loot/get/responses/200"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/trades": {
+      "get": {
+        "operationId": "tradesTab",
+        "security": [
+          {
+            "desktopToken": ["market:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TradesTab"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/me/glance/trades": {
+      "get": {
+        "operationId": "tradesTabWeb",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/paths/~1desktop~1trades/get/responses/200"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/jobs": {
+      "get": {
+        "operationId": "jobsTab",
+        "security": [
+          {
+            "desktopToken": ["jobs:read"]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/JobsTab"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/me/glance/jobs": {
+      "get": {
+        "operationId": "jobsTabWeb",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/paths/~1desktop~1jobs/get/responses/200"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/guilds/{guildId}/jobs/{jobId}/take": {
+      "post": {
+        "operationId": "takeJob",
+        "summary": "W1 take a job (approved 2026-12-03)",
+        "security": [
+          {
+            "desktopToken": ["jobs:write"]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "guildId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/guilds/{guildId}/jobs/{jobId}/leave": {
+      "post": {
+        "operationId": "leaveJob",
+        "summary": "W1 leave a job's crew (approved 2026-12-03)",
+        "security": [
+          {
+            "desktopToken": ["jobs:write"]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "guildId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Left",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/desktop/guilds/{guildId}/loot/sessions/{sessionId}/pick": {
+      "post": {
+        "operationId": "pickLoot",
+        "summary": "W2 pick an item for myself on my snake-draft turn (approved 2026-12-03)",
+        "description": "Picks through assignDraftPick with the session row held (FOR UPDATE): the session must be an OPEN snake draft, the reader the current picker, and the item in this session and unassigned; userId is always the reader. Then the website's own follow-up runs: queue auto-picks, the turn notice, and completing the session when it is done. Refused with 409 not_your_turn (also for a closed or non-snake draft), 409 already_taken, or 404 gone. Works for event and standalone sessions.",
+        "security": [
+          {
+            "desktopToken": ["loot:write"]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "guildId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["itemId"],
+                "properties": {
+                  "itemId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Picked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  }
+}

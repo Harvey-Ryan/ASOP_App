@@ -10,11 +10,27 @@
 //!   matching, no trailing dot;
 //! - default port only.
 //!
-//! The list itself is supplied by the caller; this module holds no hosts and
-//! opens no connections.
+//! The ASOP server's public address is written in exactly one place,
+//! [`ASOP_HOST`]; [`asop_allowlist`] is the list the app's HTTPS client uses.
+//! This module opens no connections.
 
 use std::fmt;
 use url::{Host, Url};
+
+/// The ASOP server's public host name (ASOP Terminal's production site). The
+/// only place the app names it; everything else derives from it.
+pub const ASOP_HOST: &str = "asop.f919.org";
+
+/// `https://` + [`ASOP_HOST`]: the base the API client and the sign-in page
+/// address are built from.
+pub fn asop_origin() -> String {
+    format!("https://{ASOP_HOST}")
+}
+
+/// The allowlist of the app's HTTPS client: the ASOP host and nothing else.
+pub fn asop_allowlist() -> Allowlist {
+    Allowlist::new([ASOP_HOST]).expect("ASOP_HOST is a plain DNS name")
+}
 
 /// Why a URL or allowlist entry was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +74,11 @@ impl std::error::Error for NetError {}
 #[derive(Debug, Clone)]
 pub struct Allowlist {
     hosts: Vec<String>,
+    /// Tests only: plain `http://127.0.0.1:<port>` is also allowed. The field
+    /// and its constructor do not exist outside `cargo test`, so production
+    /// code cannot reach them.
+    #[cfg(test)]
+    loopback_port: Option<u16>,
 }
 
 impl Allowlist {
@@ -81,12 +102,34 @@ impl Allowlist {
                 out.push(h.to_owned());
             }
         }
-        Ok(Self { hosts: out })
+        Ok(Self {
+            hosts: out,
+            #[cfg(test)]
+            loopback_port: None,
+        })
+    }
+
+    /// Tests only: an allowlist that also accepts `http://127.0.0.1:<port>`
+    /// (a mock server). Compiled only under `cargo test`.
+    #[cfg(test)]
+    pub(crate) fn loopback_for_tests(port: u16) -> Self {
+        Self { hosts: Vec::new(), loopback_port: Some(port) }
     }
 
     /// Check a URL. Returns the parsed URL if it may be fetched.
     pub fn check(&self, raw: &str) -> Result<Url, NetError> {
         let url = Url::parse(raw).map_err(|_| NetError::InvalidUrl)?;
+        #[cfg(test)]
+        if let Some(port) = self.loopback_port {
+            if url.scheme() == "http"
+                && url.host() == Some(Host::Ipv4(std::net::Ipv4Addr::LOCALHOST))
+                && url.port() == Some(port)
+                && url.username().is_empty()
+                && url.password().is_none()
+            {
+                return Ok(url);
+            }
+        }
         if url.scheme() != "https" {
             return Err(NetError::NotHttps);
         }
@@ -250,5 +293,27 @@ mod tests {
         let l = Allowlist::new(["a.example", "a.example"]).unwrap();
         assert_eq!(l.hosts(), ["a.example".to_string()]);
         assert!(Allowlist::new([]).unwrap().check("https://a.example/").is_err());
+    }
+
+    #[test]
+    fn asop_allowlist_is_exactly_the_asop_host() {
+        let l = asop_allowlist();
+        assert_eq!(l.hosts(), [ASOP_HOST.to_string()]);
+        assert!(l.check(&format!("{}/api/desktop/me", asop_origin())).is_ok());
+        assert!(l.check(&format!("http://{ASOP_HOST}/")).is_err());
+        assert!(l.check(&format!("https://www.{ASOP_HOST}/")).is_err());
+        // The production list never lets loopback through, test port or not.
+        for u in ["http://127.0.0.1:8080/", "https://127.0.0.1/", "http://localhost/"] {
+            assert!(l.check(u).is_err(), "{u}");
+        }
+    }
+
+    #[test]
+    fn loopback_test_list_allows_only_its_port() {
+        let l = Allowlist::loopback_for_tests(4567);
+        assert!(l.check("http://127.0.0.1:4567/api").is_ok());
+        assert!(l.check("http://127.0.0.1:4568/api").is_err());
+        assert!(l.check("http://u@127.0.0.1:4567/api").is_err());
+        assert!(l.check(&format!("{}/", asop_origin())).is_err());
     }
 }

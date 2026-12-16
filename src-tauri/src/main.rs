@@ -9,12 +9,20 @@
 //! tray; "Open" builds it again. One instance only: starting the exe again
 //! forwards to the running instance, which opens its main window.
 //!
+//! ASOP sign-in (core `session`): at start the stored token, if any, is read
+//! from Credential Manager and the alert stream opens; signed out, nothing
+//! network-related runs. The UI may call `auth_status`, `sign_in_start`
+//! (answers the user code and sign-in page, never the token) and `sign_out`.
+//!
 //! Command line:
 //! - `--open-window`: open the main window right away. If an instance is
 //!   already running, that instance opens its window and this one exits.
 //!   Used by CI (`.github/scripts/measure_footprint.ps1`) to open the window
 //!   without clicking the tray; it does nothing the tray "Open" item cannot.
 
+use asop_core::asop::Client;
+use asop_core::auth::{self, SignInPrompt};
+use asop_core::session::{AuthStatus, Session};
 use asop_core::settings::{Settings, SettingsStore};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -45,6 +53,34 @@ fn set_theme(theme: String, settings: State<'_, AppSettings>) -> Result<(), Stri
     settings.store.save(&next).map_err(|_| "could not save settings".to_string())?;
     *current = next;
     Ok(())
+}
+
+/// Sign-in state for the UI: `signedOut` / `signingIn` (code, page) /
+/// `signedIn` (display name). Never the token.
+#[tauri::command]
+fn auth_status(session: State<'_, Session>) -> AuthStatus {
+    session.status()
+}
+
+/// Start a device-code sign-in. Returns the code to confirm and the ASOP page
+/// to confirm it on; polling continues in the background.
+#[tauri::command]
+async fn sign_in_start(session: State<'_, Session>) -> Result<SignInPrompt, String> {
+    let s = session.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || s.sign_in_start())
+        .await
+        .map_err(|_| "sign-in failed".to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Sign out on ASOP and delete the stored credential.
+#[tauri::command]
+async fn sign_out(session: State<'_, Session>) -> Result<(), String> {
+    let s = session.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || s.sign_out())
+        .await
+        .map_err(|_| "sign-out failed".to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// True while the main window is being built. Building pumps window messages
@@ -96,12 +132,20 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             open_main_window(app);
         }))
-        .invoke_handler(tauri::generate_handler![get_theme, set_theme])
+        .invoke_handler(tauri::generate_handler![get_theme, set_theme, auth_status, sign_in_start, sign_out])
         .setup(move |app| {
             let dir = app.path().app_config_dir()?;
             let store = SettingsStore::new(dir);
             let (current, _recovery) = store.load();
             app.manage(AppSettings { store, current: Mutex::new(current) });
+
+            // Notices ("refetch events/loot/...") have no subscriber yet: the
+            // modules that show that data come in a later phase.
+            let session = Session::new(Client::production(), auth::default_store(), |_notice| {});
+            if let Err(e) = session.restore() {
+                eprintln!("stored sign-in unavailable: {e}");
+            }
+            app.manage(session);
 
             let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
