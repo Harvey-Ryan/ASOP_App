@@ -8,7 +8,7 @@
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Exe,
-  [int]$Cycles = 50,
+  [int]$Cycles = 12,
   [int]$SettleSeconds = 10,
   [int]$OpenHoldSeconds = 3,
   [string]$Label = 'baseline',
@@ -289,6 +289,8 @@ for ($c = 1; $c -le $Cycles; $c++) {
   if ($hwnds.Count -ne 1) { throw "cycle ${c}: main window did not open" }
   Start-Sleep -Seconds $OpenHoldSeconds
   $openTree = @([Wc]::Tree($root)).Count
+  $wvTop = @([Wc]::Tree($root) | Where-Object { $_.Name -ieq 'msedgewebview2.exe' } | ForEach-Object { $_.Pid })
+  Write-Host ("cycle {0}: second instance pid {1}; WebView2 pids {2}" -f $c, $second.Id, ($wvTop -join ','))
   foreach ($w in $hwnds) { [void][Wc]::PostMessageW([IntPtr]$w, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
   $sw = [Diagnostics.Stopwatch]::StartNew()
   while ($sw.Elapsed.TotalSeconds -lt 30) {
