@@ -593,11 +593,7 @@ fn run(root: &Path, os: &dyn GameOs, t: Timing, watch: Box<dyn DirWatch>, stop: 
     }
     // Already running when the app starts?
     if let Some(g) = look() {
-        if !attend(os, g, false, t, stop, c, on, &look) {
-            return;
-        }
-        // Events buffered while the game ran are stale: start a fresh watch.
-        if !rewatch(root, os, &mut watch, c, on) {
+        if !attend_all(root, os, g, false, t, stop, c, on, &look, &mut watch) {
             return;
         }
     }
@@ -633,17 +629,14 @@ fn run(root: &Path, os: &dyn GameOs, t: Timing, watch: Box<dyn DirWatch>, stop: 
             }
         }
         if let Some(g) = found {
-            if !attend(os, g, new_log, t, stop, c, on, &look) {
-                return;
-            }
-            if !rewatch(root, os, &mut watch, c, on) {
+            if !attend_all(root, os, g, new_log, t, stop, c, on, &look, &mut watch) {
                 return;
             }
         }
     }
 }
 
-fn rewatch<'a>(root: &Path, os: &dyn GameOs, watch: &mut CountedWatch<'a>, c: &'a Counters, on: &OnEvent) -> bool {
+fn rewatch<'a>(root: &Path, os: &dyn GameOs, watch: &mut CountedWatch<'a>, c: &'a Counters) -> bool {
     watch.w = None;
     watch._held = None;
     match os.watch(root).and_then(|mut w| w.arm().map(|_| w)) {
@@ -653,26 +646,67 @@ fn rewatch<'a>(root: &Path, os: &dyn GameOs, watch: &mut CountedWatch<'a>, c: &'
             watch._held = Some(HeldOwned(&c.dir_watches));
             true
         }
-        Err(_) => {
+        Err(_) => false,
+    }
+}
+
+/// Attend `g`, then every game found running right after the one before it
+/// exits. False if told to stop meanwhile or the watch was lost.
+///
+/// After an exit the watch is replaced (changes buffered while the game ran
+/// are stale) BEFORE `Stopped` is reported, and then the process list is
+/// looked at once. Reporting `Stopped` runs the listeners (presence sends
+/// its "not in game" PUT, which can take seconds); a game started in that
+/// time, or between the exit and the new watch, would otherwise be missed:
+/// the old watch's buffered "new Game.log" was thrown away with it.
+#[allow(clippy::too_many_arguments)]
+fn attend_all<'a>(
+    root: &Path,
+    os: &dyn GameOs,
+    mut g: Found,
+    mut fresh: bool,
+    t: Timing,
+    stop: &Signal,
+    c: &'a Counters,
+    on: &OnEvent,
+    look: &dyn Fn() -> Option<Found>,
+    watch: &mut CountedWatch<'a>,
+) -> bool {
+    loop {
+        if !attend(os, &g, fresh, t, stop, c, on, look) {
+            on(GameEvent::Stopped);
+            return false;
+        }
+        // Listen first, then look (as at start-up).
+        let watching = rewatch(root, os, watch, c);
+        // The pid that just exited can linger in the list for a moment.
+        let next = if watching { look().filter(|n| n.pid != g.pid) } else { None };
+        on(GameEvent::Stopped);
+        if !watching {
             on(GameEvent::WatchLost);
-            false
+            return false;
+        }
+        match next {
+            Some(n) => {
+                // Started after the last one exited: its Game.log is new.
+                g = n;
+                fresh = true;
+            }
+            None => return true,
         }
     }
 }
 
-/// The game runs: report it, wait for its exit, report that. False if told
-/// to stop meanwhile.
+/// The game runs: report it and wait for its exit (the caller reports
+/// that). False if told to stop meanwhile.
 #[allow(clippy::too_many_arguments)]
-fn attend(os: &dyn GameOs, g: Found, fresh: bool, t: Timing, stop: &Signal, c: &Counters, on: &OnEvent, look: &dyn Fn() -> Option<Found>) -> bool {
+fn attend(os: &dyn GameOs, g: &Found, fresh: bool, t: Timing, stop: &Signal, c: &Counters, on: &OnEvent, look: &dyn Fn() -> Option<Found>) -> bool {
     match os.open(g.pid) {
         Ok(mut p) => {
             let _held = Held::new(&c.process_handles);
             let run = run_of(g.pid, p.exe(), fresh);
             on(GameEvent::Started(run));
             let exited = p.wait(stop).unwrap_or(true);
-            drop(p);
-            drop(_held);
-            on(GameEvent::Stopped);
             exited && !stop.is_set()
         }
         Err(_) => {
@@ -680,11 +714,9 @@ fn attend(os: &dyn GameOs, g: Found, fresh: bool, t: Timing, stop: &Signal, c: &
             on(GameEvent::Started(run_of(g.pid, None, fresh)));
             loop {
                 if stop.wait(t.fallback) {
-                    on(GameEvent::Stopped);
                     return false;
                 }
                 if look().map(|f| f.pid) != Some(g.pid) {
-                    on(GameEvent::Stopped);
                     return true;
                 }
             }
@@ -977,6 +1009,44 @@ pub(crate) mod tests {
             assert_eq!(os.0.procs_open.load(SeqCst), 0);
             assert_eq!(os.0.watches_open.load(SeqCst), 1);
         }
+        drop(w);
+        assert_eq!(os.0.watches_open.load(SeqCst), 0);
+    }
+
+    /// The race behind a Windows CI failure: a game launched while the
+    /// `Stopped` listeners still run (presence's exit PUT can take seconds)
+    /// created its Game.log under the OLD watch, which was then thrown away
+    /// for a fresh one, so the new game was never seen. Forced here: the
+    /// listener itself launches the next game when it hears `Stopped`.
+    #[test]
+    fn game_launched_while_stopped_listeners_run_is_seen() {
+        let os = FakeOs::default();
+        let ev: Arc<Mutex<Vec<GameEvent>>> = Arc::default();
+        let (e, o) = (ev.clone(), os.clone());
+        let w = GameWatcher::start(PathBuf::from("root"), Arc::new(os.clone()), fast(), move |x| {
+            let relaunch = x == GameEvent::Stopped && e.lock().unwrap().len() == 1;
+            e.lock().unwrap().push(x);
+            if relaunch {
+                o.launch(8, "LIVE");
+                std::thread::sleep(Duration::from_millis(50)); // a slow listener
+            }
+        })
+        .unwrap();
+        assert!(eventually(T, || w.looks() == 1));
+        os.launch(7, "LIVE");
+        assert!(eventually(T, || ev.lock().unwrap().len() == 1));
+        os.exit();
+        assert!(eventually(T, || ev.lock().unwrap().len() == 3), "second game not seen: {:?}", ev.lock().unwrap());
+        assert!(matches!(&ev.lock().unwrap()[2], GameEvent::Started(r) if r.pid == 8 && r.fresh));
+        assert_eq!(w.counts(), Counts { threads: 1, dir_watches: 1, process_handles: 1 });
+        // Its exit is seen too, and nothing else follows.
+        os.exit();
+        assert!(eventually(T, || ev.lock().unwrap().len() == 4));
+        assert_eq!(ev.lock().unwrap()[3], GameEvent::Stopped);
+        let looks = w.looks();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(w.looks(), looks, "looking after exit");
+        assert_eq!(ev.lock().unwrap().len(), 4);
         drop(w);
         assert_eq!(os.0.watches_open.load(SeqCst), 0);
     }
