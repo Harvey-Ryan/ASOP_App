@@ -33,6 +33,7 @@ const COMMANDS: &[&str] = &[
     "loot_pick",
     "roles_list",
     "notices_list",
+    "players_list",
     "get_alerts",
     "set_alert",
     "sos_status",

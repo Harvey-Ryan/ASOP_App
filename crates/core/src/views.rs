@@ -42,6 +42,8 @@ pub trait Source: Send + Sync {
     fn roles(&self) -> Result<Roles, ApiError>;
     /// `GET /desktop/org-notices`.
     fn org_notices(&self) -> Result<OrgNotices, ApiError>;
+    /// `GET /desktop/presence`.
+    fn presence(&self) -> Result<Presence, ApiError>;
     /// `PUT …/rsvp`.
     fn put_rsvp(&self, guild: &str, event: &str, role: Option<&str>, tentative: bool) -> Result<(), ApiError>;
     /// `DELETE …/rsvp`.
@@ -82,6 +84,9 @@ impl Source for Session {
     }
     fn org_notices(&self) -> Result<OrgNotices, ApiError> {
         self.call(|c, t| c.org_notices(t))
+    }
+    fn presence(&self) -> Result<Presence, ApiError> {
+        self.call(|c, t| c.presence(t))
     }
     fn put_rsvp(&self, guild: &str, event: &str, role: Option<&str>, tentative: bool) -> Result<(), ApiError> {
         self.call(|c, t| c.put_rsvp(t, guild, event, role, tentative)).map(|_| ())
@@ -912,6 +917,75 @@ pub fn notices(src: &(impl Source + ?Sized), f: &Filter) -> UiResult<NoticesView
     Ok(notices_view(src.org_notices()?, f))
 }
 
+// ── Online players ───────────────────────────────────────────────────────────
+
+/// Most players the window lists (the rest are counted in `more`).
+pub const PLAYERS_MAX: usize = 50;
+
+/// Who is in game now in the selected server (players who share it).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayersView {
+    /// ASOP's clock.
+    pub server_now: String,
+    /// Discord could not list every server (the list may be short).
+    pub servers_unavailable: bool,
+    /// Whether the reader shares being in game (off = "Show me as offline").
+    pub me_sharing: bool,
+    /// Players in game, longest in game first.
+    pub players: Vec<PlayerItem>,
+    /// Players left out past [`PLAYERS_MAX`].
+    pub more: usize,
+}
+
+/// One player in game. Never their Discord id.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerItem {
+    /// Their name in a shared server.
+    pub name: String,
+    /// RSI handle, only as verified by ASOP.
+    pub rsi_handle: Option<String>,
+    /// In game since.
+    pub since: Option<String>,
+}
+
+/// Shape the presence answer for the window: only players in the selected
+/// server (by its tag), no Discord ids, at most [`PLAYERS_MAX`].
+pub fn players_view(p: Presence, f: &Filter) -> PlayersView {
+    let mut players: Vec<PlayerItem> = p
+        .players
+        .into_iter()
+        .filter(|x| x.guild_tags.iter().any(|t| f.keeps_tag(t)) || f.guild.is_none())
+        .map(|x| PlayerItem {
+            name: x.username,
+            rsi_handle: x.rsi_handle.filter(|h| !h.trim().is_empty()),
+            since: x.since,
+        })
+        .collect();
+    // ISO-8601 UTC times sort as text; unknown "since" last.
+    players.sort_by(|a, b| match (&a.since, &b.since) {
+        (Some(x), Some(y)) => x.cmp(y),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    });
+    let more = players.len().saturating_sub(PLAYERS_MAX);
+    players.truncate(PLAYERS_MAX);
+    PlayersView {
+        server_now: p.server_now,
+        servers_unavailable: p.servers_unavailable,
+        me_sharing: p.me.sharing,
+        players,
+        more,
+    }
+}
+
+/// `GET /desktop/presence`, shaped.
+pub fn players(src: &(impl Source + ?Sized), f: &Filter) -> UiResult<PlayersView> {
+    Ok(players_view(src.presence()?, f))
+}
+
 // ── Push to the window ───────────────────────────────────────────────────────
 
 /// What the app pushes to an open main window (over a Tauri channel).
@@ -1240,6 +1314,45 @@ mod tests {
         let mut tab: LootTab = serde_json::from_str::<Envelope<LootTab>>(&ex("loot.json")).unwrap().data;
         tab.can_see_undelivered = false;
         assert!(loot_view(tab, &Filter::default()).undelivered.is_empty());
+    }
+
+    #[test]
+    fn online_players_for_the_selected_server_without_ids() {
+        let body = r#"{"success":true,"data":{"serverNow":"2026-12-03T20:15:00.000Z","hiddenGuilds":0,"serversUnavailable":true,"me":{"sharing":false,"inGame":true},"players":[
+            {"discordId":"1300000000000000001","username":"Late","rsiHandle":"LateOne","guildTags":["F919"],"since":"2026-12-03T20:10:00.000Z","lastSeen":"2026-12-03T20:14:00.000Z"},
+            {"discordId":"1300000000000000002","username":"Early","rsiHandle":"  ","guildTags":["ALY","F919"],"since":"2026-12-03T18:00:00.000Z","lastSeen":"2026-12-03T20:14:00.000Z"},
+            {"discordId":"1300000000000000003","username":"AllyOnly","rsiHandle":null,"guildTags":["ALY"],"since":"2026-12-03T19:00:00.000Z","lastSeen":"2026-12-03T20:14:00.000Z"},
+            {"discordId":"1300000000000000004","username":"NoSince","rsiHandle":null,"guildTags":["F919"],"since":null,"lastSeen":"2026-12-03T20:14:00.000Z"}]}}"#;
+        let (mock, s) = signed_in(vec![Reply::json(200, body)]);
+        let p = players(&s, &f1()).unwrap();
+        let names: Vec<&str> = p.players.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["Early", "Late", "NoSince"], "selected server only, longest in game first");
+        assert_eq!(p.players[0].rsi_handle, None, "a blank handle is not shown");
+        assert_eq!(p.players[1].rsi_handle.as_deref(), Some("LateOne"));
+        assert!(p.servers_unavailable);
+        assert!(!p.me_sharing);
+        assert_eq!(p.more, 0);
+        assert_clean(&p);
+        assert_eq!(calls(&mock), ["GET /api/desktop/presence HTTP/1.1"]);
+        // All servers: everyone. Another server: its tag only.
+        let all = players_view(serde_json::from_str::<Envelope<Presence>>(body).unwrap().data, &Filter::default());
+        assert_eq!(all.players.len(), 4);
+        let ally = players_view(serde_json::from_str::<Envelope<Presence>>(body).unwrap().data, &Filter::new(Some(G2), Some("ALY")));
+        assert_eq!(ally.players.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Early", "AllyOnly"]);
+    }
+
+    #[test]
+    fn online_players_are_capped() {
+        let many: Vec<String> = (0..PLAYERS_MAX + 7)
+            .map(|i| format!(r#"{{"discordId":"13000000000000{i:05}","username":"P{i}","rsiHandle":null,"guildTags":["F919"],"since":"2026-12-03T19:{:02}:00.000Z","lastSeen":"2026-12-03T20:14:00.000Z"}}"#, i % 60))
+            .collect();
+        let body = format!(
+            r#"{{"serverNow":"2026-12-03T20:15:00.000Z","hiddenGuilds":0,"serversUnavailable":false,"me":{{"sharing":true,"inGame":false}},"players":[{}]}}"#,
+            many.join(",")
+        );
+        let p = players_view(serde_json::from_str(&body).unwrap(), &f1());
+        assert_eq!(p.players.len(), PLAYERS_MAX);
+        assert_eq!(p.more, 7);
     }
 
     #[test]

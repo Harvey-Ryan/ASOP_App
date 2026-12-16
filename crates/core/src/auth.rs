@@ -160,6 +160,25 @@ pub fn verify_url(origin: &str, user_code: &str) -> String {
     format!("{origin}/dashboard/link?code={user_code}")
 }
 
+/// Is `url` exactly the sign-in page the app builds for a user code on the
+/// ASOP host (`https://<ASOP_HOST>/dashboard/link?code=ABCD-EFGH`)? Nothing
+/// else is ever handed to the browser.
+pub fn is_sign_in_page(url: &str) -> bool {
+    let prefix = format!("{}/dashboard/link?code=", crate::net::asop_origin());
+    url.strip_prefix(&prefix).is_some_and(is_user_code)
+}
+
+/// Open the sign-in page in the person's default browser (Windows). There
+/// ASOP signs them in with Discord if needed, then they confirm the code.
+/// Refuses any other address.
+#[cfg(windows)]
+pub fn open_sign_in_page(url: &str) -> std::io::Result<()> {
+    if !is_sign_in_page(url) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not the ASOP sign-in page"));
+    }
+    crate::winsys::open_in_browser(url)
+}
+
 impl Pending {
     /// Check a `device/start` answer and turn it into a [`Pending`] sign-in.
     /// `None` if the answer is malformed (bad codes, silly durations).
@@ -482,6 +501,25 @@ pub(crate) mod tests {
             "https://asop.example",
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_the_asop_sign_in_page_goes_to_the_browser() {
+        let o = crate::net::asop_origin();
+        assert!(is_sign_in_page(&verify_url(&o, "ABCD-EF23")));
+        for bad in [
+            "https://evil.example/dashboard/link?code=ABCD-EF23".to_owned(),
+            format!("http://{}/dashboard/link?code=ABCD-EF23", crate::net::ASOP_HOST),
+            format!("{o}.evil.example/dashboard/link?code=ABCD-EF23"),
+            format!("{o}/dashboard/link?code=ABCD-EF23&next=https://evil.example"),
+            format!("{o}/dashboard/link?code=abcd-ef23"),
+            format!("{o}/dashboard/link?code="),
+            format!("{o}/dashboard/settings"),
+            "file:///C:/Windows/System32/calc.exe".to_owned(),
+            String::new(),
+        ] {
+            assert!(!is_sign_in_page(&bad), "{bad}");
+        }
     }
 
     fn grant_body() -> Vec<u8> {

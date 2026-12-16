@@ -20,6 +20,9 @@
 //!   runs.
 //! - `GetFileInformationByHandle`: Game.log's file index, to tell a new log
 //!   from the old one growing.
+//! - `ShellExecuteW` ("open"): hand ASOP's sign-in page to the default
+//!   browser. Only [`crate::auth::open_sign_in_page`] calls it, and only for
+//!   an address [`crate::auth::is_sign_in_page`] accepts.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -373,4 +376,24 @@ pub(crate) fn file_id(f: &File) -> Option<(u64, u64)> {
     }
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
     Some((u64::from(info.dwVolumeSerialNumber), index))
+}
+
+// ── Browser ──────────────────────────────────────────────────────────────────
+
+/// Ask Windows to open `url` in the person's default browser. The caller
+/// checks the address; this only passes it on.
+pub(crate) fn open_in_browser(url: &str) -> io::Result<()> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, file) = (wide("open"), wide(url));
+    // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call;
+    // no window, parameters or directory. The result is a status code
+    // (> 32 = success), never a handle to close.
+    let r = unsafe { ShellExecuteW(ptr::null_mut(), verb.as_ptr(), file.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL) };
+    if (r as isize) > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("ShellExecuteW failed ({})", r as isize)))
+    }
 }

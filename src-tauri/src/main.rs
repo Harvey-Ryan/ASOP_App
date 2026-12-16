@@ -12,7 +12,9 @@
 //! ASOP sign-in (core `session`): at start the stored token, if any, is read
 //! from Credential Manager and the alert stream opens; signed out, nothing
 //! network-related runs. The UI may call `auth_status`, `sign_in_start`
-//! (answers the user code and sign-in page, never the token) and `sign_out`.
+//! (answers the user code and sign-in page, never the token, and opens that
+//! page, ASOP's own, in the default browser, where ASOP signs the person in
+//! with Discord) and `sign_out`.
 //!
 //! Game (core `game`, `gamelog`, `presence`): at start the Star Citizen
 //! install folder is found once (manual path from settings, else the RSI
@@ -23,8 +25,8 @@
 //! a running game is reported stopped so ASOP drops the "in game" at once.
 //!
 //! ASOP views (core `views`): the UI may list the person's ASOP servers and
-//! select one, read events, jobs, trades, loot, roles and org notices of the
-//! selected server, sign up / withdraw / join or leave a waitlist, take or
+//! select one, read events, jobs, trades, loot, roles, org notices and the
+//! players in game (`players_list`, names only) of the selected server, sign up / withdraw / join or leave a waitlist, take or
 //! leave a job, pick loot, and read or set the per-area alert switches. Every
 //! id from the UI is checked in Rust; answers carry no token, no Discord
 //! user id and no link. Calls run on Tauri's blocking pool. Nothing polls:
@@ -339,6 +341,8 @@ list_command!(/// The person's roles in the selected server.
     roles_list, views::roles, views::RolesView);
 list_command!(/// Org notices of the selected server.
     notices_list, views::notices, views::NoticesView);
+list_command!(/// Players in game now in the selected server (names only, no ids).
+    players_list, views::players, views::PlayersView);
 
 /// Sign up for an event (`tentative`: maybe), optionally for a role.
 #[tauri::command]
@@ -547,15 +551,25 @@ fn auth_status(session: State<'_, Session>) -> AuthStatus {
     session.status()
 }
 
-/// Start a device-code sign-in. Returns the code to confirm and the ASOP page
-/// to confirm it on; polling continues in the background.
+/// Start a device-code sign-in (or, while one runs, return it again) and open
+/// its ASOP page in the default browser: ASOP signs the person in with
+/// Discord there if needed, then they confirm the code. Returns the code and
+/// the page (shown too, in case no browser opens); polling continues in the
+/// background. Only a page `auth::is_sign_in_page` accepts is opened.
 #[tauri::command]
 async fn sign_in_start(session: State<'_, Session>) -> Result<SignInPrompt, String> {
     let s = session.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || s.sign_in_start())
-        .await
-        .map_err(|_| "sign-in failed".to_string())?
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let prompt = s.sign_in_start().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if let Err(e) = auth::open_sign_in_page(&prompt.verify_url) {
+            // The window still shows the address to copy.
+            eprintln!("could not open the browser: {e}");
+        }
+        Ok(prompt)
+    })
+    .await
+    .map_err(|_| "sign-in failed".to_string())?
 }
 
 /// Sign out on ASOP and delete the stored credential.
@@ -741,6 +755,7 @@ fn main() {
             loot_pick,
             roles_list,
             notices_list,
+            players_list,
             get_alerts,
             set_alert,
             sos_status,
