@@ -320,6 +320,23 @@ impl Session {
         self.inner.store.delete()
     }
 
+    /// Forget the sign-in completely (Settings -> Remove from this PC, and
+    /// `--remove-data`). Signed in or signing in: the same as [`Self::sign_out`].
+    /// Signed out: a token still stored is revoked on ASOP WITHOUT opening the
+    /// alert stream, then the stored credential is deleted. If ASOP cannot be
+    /// reached the credential is deleted all the same; an unreadable stored
+    /// value is deleted without asking ASOP.
+    pub fn forget_sign_in(&self) -> Result<(), StoreError> {
+        let idle = matches!(self.inner.lock().status, AuthStatus::SignedOut { .. });
+        if !idle {
+            return self.sign_out();
+        }
+        if let Ok(Some(t)) = self.inner.store.load() {
+            let _ = self.inner.client.sign_out(&t);
+        }
+        self.inner.store.delete()
+    }
+
     /// Run an API call with the session's token. 401 signs the session out.
     pub fn call<T>(&self, f: impl FnOnce(&Client, &Token) -> Result<T, ApiError>) -> Result<T, ApiError> {
         let (token, gen) = {
@@ -560,6 +577,49 @@ mod tests {
         s.restore().unwrap();
         assert_eq!(s.status(), AuthStatus::SignedOut { reason: None });
         assert_eq!(s.live_threads(), 0);
+    }
+
+    #[test]
+    fn forget_sign_in_revokes_a_stored_token_without_opening_the_stream() {
+        let mock = MockServer::start(vec![Reply::json(200, OK)]);
+        let store = Shared::default();
+        store.save(&Token::parse(FAKE).unwrap()).unwrap();
+        let (s, _) = session(&mock, &store);
+        s.forget_sign_in().unwrap();
+        assert!(store.load().unwrap().is_none(), "credential not deleted");
+        assert_eq!(s.live_threads(), 0);
+        assert_eq!(paths(&mock), ["POST /api/desktop/sign-out"], "only the revoke, no stream");
+        assert!(mock.request(0).contains(&format!("Bearer {FAKE}")));
+        // Nothing stored: nothing sent, nothing fails.
+        s.forget_sign_in().unwrap();
+        assert_eq!(mock.connections(), 1);
+    }
+
+    #[test]
+    fn forget_sign_in_deletes_the_credential_when_asop_is_unreachable() {
+        let mock = MockServer::start(vec![Reply::json(503, "{}")]);
+        let store = Shared::default();
+        store.save(&Token::parse(FAKE).unwrap()).unwrap();
+        let (s, _) = session(&mock, &store);
+        s.forget_sign_in().unwrap();
+        assert!(store.load().unwrap().is_none(), "credential kept when ASOP failed");
+    }
+
+    #[test]
+    fn forget_sign_in_while_signed_in_is_a_full_sign_out() {
+        let feed = Arc::new(Feed::default());
+        let mock = MockServer::start(vec![Reply::sse(&feed), Reply::json(200, OK)]);
+        let store = Shared::default();
+        store.save(&Token::parse(FAKE).unwrap()).unwrap();
+        let (s, _) = session(&mock, &store);
+        s.restore().unwrap();
+        assert!(eventually(Duration::from_secs(5), || mock.open() == 1), "stream not opened");
+        s.forget_sign_in().unwrap();
+        assert_eq!(s.status(), AuthStatus::SignedOut { reason: None });
+        assert_eq!(s.live_threads(), 0);
+        assert!(eventually(Duration::from_secs(2), || mock.open() == 0), "stream left open");
+        assert!(store.load().unwrap().is_none());
+        assert_eq!(paths(&mock), ["GET /api/desktop/alerts/stream", "POST /api/desktop/sign-out"]);
     }
 
     #[test]

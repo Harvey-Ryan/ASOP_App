@@ -128,6 +128,30 @@ subscribe to core services. A module that is switched off holds nothing.
   crate; one HKCU value names the app (`ASOP.Player`). A click opens the
   window on the area's view; "On my way" answers the call.
 
+## Reset and clean removal
+
+- Settings -> **Reset to defaults** (`reset_settings`): every setting back to
+  its first-start value, leftover copies (`settings.json.corrupt`, `.tmp`,
+  `.v<N>.bak`) removed (`SettingsStore::reset`). The sign-in is kept.
+- Settings -> **Remove from this PC** (`remove_app_data`, refused unless sent
+  with the confirm word) and the `--remove-data` flag (for an uninstaller or a
+  portable copy; handed to a running instance if there is one) remove
+  everything the app keeps, then quit:
+  - the sign-in: revoked on ASOP, credential deleted
+    (`Session::forget_sign_in`; never opens the alert stream to do it);
+  - `HKCU\Software\Classes\AppUserModelId\ASOP.Player` and Windows' own
+    `...\Notifications\Settings\ASOP.Player`, plus the app's toasts in the
+    Action Center (`toast::forget`);
+  - `%APPDATA%\com.asop.player` (settings) and `%LOCALAPPDATA%\com.asop.player`
+    (WebView2), after the window is destroyed (`cleanup::remove_app_dir`:
+    only a full path to a folder with that exact name, links not followed,
+    retried up to 10 s while WebView2 lets go).
+- That list is everything the app writes. A new file, folder, registry value
+  or credential goes into it in the same pull request, and into
+  `.github/scripts/removal_check.ps1`, which proves it on every Windows build.
+- The exe is the user's to delete until there is an installer; its
+  uninstaller runs `asop-player.exe --remove-data` first.
+
 ## Themes
 
 `ui/src/theme/themes.css` holds every colour. Themes: Toad Uplink (default),
