@@ -18,5 +18,15 @@ ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-pr
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 
 [target.'cfg(windows)'.dependencies]
-# Already in the tree through Tauri; adds only the Credential Manager bindings.
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+# Already in the tree through Tauri; adds only binding modules: Credential
+# Manager, and for the game watcher / Game.log reader: events and process
+# waits (Threading), directory watch (FileSystem, IO), process list (ToolHelp).
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }

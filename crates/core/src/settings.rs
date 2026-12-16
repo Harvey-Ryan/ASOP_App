@@ -39,12 +39,26 @@ pub struct Settings {
     pub schema_version: u32,
     /// Selected UI theme id (one of [`THEMES`]).
     pub theme: String,
+    /// Manual Star Citizen install folder (the one holding `LIVE`, `PTU`,
+    /// ...), or `None` to find it. Absolute, at most [`MAX_GAME_PATH`]
+    /// characters. Added in schema 1 with a default, so older files load.
+    pub game_path: Option<String>,
+    /// Never show this player as in game on ASOP (default off).
+    pub show_as_offline: bool,
 }
+
+/// Longest accepted [`Settings::game_path`].
+pub const MAX_GAME_PATH: usize = 1024;
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { schema_version: SCHEMA_VERSION, theme: DEFAULT_THEME.to_owned() }
+        Self { schema_version: SCHEMA_VERSION, theme: DEFAULT_THEME.to_owned(), game_path: None, show_as_offline: false }
     }
+}
+
+/// Whether a manual game path is acceptable: absolute, no NUL, not too long.
+pub fn game_path_ok(p: &str) -> bool {
+    !p.is_empty() && p.chars().count() <= MAX_GAME_PATH && !p.contains('\0') && Path::new(p).is_absolute()
 }
 
 impl Settings {
@@ -55,6 +69,17 @@ impl Settings {
         }
         self.theme = id.to_owned();
         Ok(())
+    }
+
+    /// Set or clear the manual game path. Bad paths are refused.
+    pub fn set_game_path(&mut self, p: Option<&str>) -> Result<(), SettingsError> {
+        match p {
+            Some(p) if !game_path_ok(p) => Err(SettingsError::BadGamePath),
+            _ => {
+                self.game_path = p.map(str::to_owned);
+                Ok(())
+            }
+        }
     }
 }
 
@@ -78,6 +103,8 @@ pub enum SettingsError {
     Io(io::Error),
     /// Theme id is not one of [`THEMES`].
     UnknownTheme(String),
+    /// Game path is not an absolute path of sane length.
+    BadGamePath,
 }
 
 impl fmt::Display for SettingsError {
@@ -85,6 +112,7 @@ impl fmt::Display for SettingsError {
         match self {
             Self::Io(e) => write!(f, "settings I/O error: {e}"),
             Self::UnknownTheme(t) => write!(f, "unknown theme '{t}'"),
+            Self::BadGamePath => f.write_str("game folder must be a full path"),
         }
     }
 }
@@ -141,11 +169,16 @@ impl SettingsStore {
             Ok(s) => s,
             Err(_) => return self.quarantine(&path),
         };
+        let mut reset = false;
         if !THEMES.contains(&s.theme.as_str()) {
             s.theme = DEFAULT_THEME.to_owned();
-            return (s, Some(Recovery::ValuesReset));
+            reset = true;
         }
-        (s, None)
+        if s.game_path.as_deref().is_some_and(|p| !game_path_ok(p)) {
+            s.game_path = None;
+            reset = true;
+        }
+        (s, reset.then_some(Recovery::ValuesReset))
     }
 
     fn quarantine(&self, path: &Path) -> (Settings, Option<Recovery>) {
@@ -157,6 +190,9 @@ impl SettingsStore {
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
         if !THEMES.contains(&settings.theme.as_str()) {
             return Err(SettingsError::UnknownTheme(settings.theme.clone()));
+        }
+        if settings.game_path.as_deref().is_some_and(|p| !game_path_ok(p)) {
+            return Err(SettingsError::BadGamePath);
         }
         fs::create_dir_all(&self.dir)?;
         let mut doc = settings.clone();
@@ -249,7 +285,7 @@ mod tests {
         assert!(matches!(s.set_theme("hotpink"), Err(SettingsError::UnknownTheme(_))));
         assert_eq!(s.theme, "toad");
         let (_d, st) = store();
-        let bad = Settings { schema_version: 1, theme: "../../evil".into() };
+        let bad = Settings { theme: "../../evil".into(), ..Settings::default() };
         assert!(matches!(st.save(&bad), Err(SettingsError::UnknownTheme(_))));
         assert!(!st.path().exists());
     }
@@ -310,6 +346,35 @@ mod tests {
         // Missing fields take defaults.
         fs::write(st.path(), r#"{"schema_version":1}"#).unwrap();
         assert_eq!(st.load(), (Settings::default(), None));
+    }
+
+    #[test]
+    fn game_path_and_show_as_offline() {
+        let (_d, st) = store();
+        // Older files (no new fields) load with defaults.
+        fs::write(st.path(), r#"{"schema_version":1,"theme":"rsi"}"#).unwrap();
+        let (s, rec) = st.load();
+        assert_eq!((s.game_path.clone(), s.show_as_offline, rec), (None, false, None));
+        // Round trip.
+        let abs = std::env::temp_dir().join("Games").join("StarCitizen");
+        let mut s = Settings::default();
+        s.set_game_path(Some(abs.to_str().unwrap())).unwrap();
+        s.show_as_offline = true;
+        st.save(&s).unwrap();
+        assert_eq!(st.load(), (s.clone(), None));
+        // Bad paths refused, and reset on load.
+        for bad in ["", "relative\\path", "a\0b", &"x".repeat(MAX_GAME_PATH + 1)] {
+            assert!(matches!(s.clone().set_game_path(Some(bad)), Err(SettingsError::BadGamePath)), "{bad:?}");
+            let doc = serde_json::json!({"schema_version":1,"theme":"rsi","game_path":bad,"show_as_offline":true});
+            fs::write(st.path(), doc.to_string()).unwrap();
+            let (l, rec) = st.load();
+            assert_eq!((l.game_path, l.show_as_offline, rec), (None, true, Some(Recovery::ValuesReset)));
+            let raw = Settings { game_path: Some(bad.to_owned()), ..Settings::default() };
+            assert!(matches!(st.save(&raw), Err(SettingsError::BadGamePath)));
+        }
+        let mut c = Settings::default();
+        c.set_game_path(None).unwrap();
+        assert_eq!(c.game_path, None);
     }
 
     #[test]

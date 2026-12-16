@@ -41,6 +41,8 @@ pub enum AuthStatus {
 }
 
 type NoticeFn = Arc<dyn Fn(&Notice) + Send + Sync>;
+type StatusFn = Arc<dyn Fn(&AuthStatus) + Send + Sync>;
+type BeforeSignOutFn = Arc<dyn Fn(&Session) + Send + Sync>;
 
 struct State {
     /// Bumped by every sign-in start and sign-out, so a late worker result
@@ -58,6 +60,11 @@ struct Inner {
     on_notice: NoticeFn,
     live: Arc<AtomicUsize>,
     state: Mutex<State>,
+    /// Told of every status change (never with the state lock held).
+    on_status: Mutex<Option<StatusFn>>,
+    /// Runs at the start of [`Session::sign_out`], while the token still works
+    /// (presence uses it to say "offline").
+    before_sign_out: Mutex<Option<BeforeSignOutFn>>,
 }
 
 /// The app's ASOP session. Cheap to clone (shared).
@@ -75,6 +82,15 @@ impl std::fmt::Debug for Session {
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Tell the status listener (call without the state lock).
+    fn notify(&self) {
+        let f = self.on_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(f) = f {
+            let st = self.lock().status.clone();
+            f(&st);
+        }
     }
 
     /// Start the stream for the current token (state lock held by caller).
@@ -110,6 +126,7 @@ impl Inner {
         let _ = self.store.delete();
         drop(stream); // halts; detaches instead if this IS the stream thread
         drop(signin);
+        self.notify();
     }
 
     fn finish_sign_in(self: &Arc<Self>, gen: u64, outcome: Outcome) {
@@ -129,6 +146,9 @@ impl Inner {
                     st.status = AuthStatus::SignedOut { reason: Some("storeFailed") };
                     drop(st);
                     let _ = self.client.fork().sign_out(&g.token);
+                    drop(me);
+                    self.notify();
+                    return;
                 } else {
                     st.token = Some(Arc::new(g.token));
                     st.status = AuthStatus::SignedIn { username: Some(g.username) };
@@ -139,7 +159,9 @@ impl Inner {
             Outcome::Expired => st.status = AuthStatus::SignedOut { reason: Some("expired") },
             Outcome::Failed => st.status = AuthStatus::SignedOut { reason: Some("failed") },
         }
+        drop(st);
         drop(me);
+        self.notify();
     }
 }
 
@@ -159,6 +181,8 @@ impl Session {
                     signin: None,
                     stream: None,
                 }),
+                on_status: Mutex::new(None),
+                before_sign_out: Mutex::new(None),
             }),
         }
     }
@@ -176,6 +200,8 @@ impl Session {
                 st.token = Some(Arc::new(t));
                 st.status = AuthStatus::SignedIn { username: None };
                 self.inner.start_stream(&mut st);
+                drop(st);
+                self.inner.notify();
                 Ok(())
             }
             Ok(None) => Ok(()),
@@ -185,6 +211,24 @@ impl Session {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Be told of every status change (sign-in done, sign-out, signed out by
+    /// ASOP). Called on whichever thread made the change, never with the
+    /// session's lock held. One listener; a second call replaces the first.
+    pub fn set_status_listener(&self, f: impl Fn(&AuthStatus) + Send + Sync + 'static) {
+        *self.inner.on_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+    }
+
+    /// Run `f` at the start of every [`Session::sign_out`], while the token
+    /// still works. One hook; a second call replaces the first.
+    pub fn set_before_sign_out(&self, f: impl Fn(&Session) + Send + Sync + 'static) {
+        *self.inner.before_sign_out.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+    }
+
+    /// Whether signed in.
+    pub fn is_signed_in(&self) -> bool {
+        matches!(self.status(), AuthStatus::SignedIn { .. })
     }
 
     /// Current status (for the UI).
@@ -246,6 +290,12 @@ impl Session {
     /// Sign out: stop the sign-in or stream, tell ASOP (best effort), delete
     /// the credential. Afterwards the session holds nothing.
     pub fn sign_out(&self) -> Result<(), StoreError> {
+        let hook = self.inner.before_sign_out.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(h) = hook {
+            if self.is_signed_in() {
+                h(self);
+            }
+        }
         let (token, signin, stream) = {
             let mut st = self.inner.lock();
             st.gen += 1;
@@ -261,6 +311,7 @@ impl Session {
         if let Some(t) = token {
             let _ = self.inner.client.sign_out(&t);
         }
+        self.inner.notify();
         self.inner.store.delete()
     }
 

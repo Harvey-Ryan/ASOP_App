@@ -5,10 +5,13 @@
 //! poll loop or runtime on its own: work only happens when a caller asks for
 //! it (see `docs/ARCHITECTURE.md`, "Footprint rules"). The only threads are
 //! the session's: one sign-in poll thread while a sign-in runs, one alert
-//! stream thread while signed in ([`session`]).
+//! stream thread while signed in ([`session`]); and the game's
+//! ([`presence::GameServices`]): one watcher thread while an install folder
+//! is known, plus one Game.log reader and one presence thread only while the
+//! game runs.
 //!
-//! `unsafe` is denied everywhere except the three Credential Manager calls in
-//! `auth::credman` (Windows only).
+//! `unsafe` is denied everywhere except `auth::credman` (Credential Manager)
+//! and `winsys` (the watcher's and reader's kernel32 calls), Windows only.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
@@ -22,10 +25,14 @@ pub mod jobs;
 pub mod modules;
 pub mod net;
 pub mod notify;
+pub mod presence;
 pub mod session;
 pub mod settings;
 pub mod stream;
 pub mod update;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod winsys;
 
 #[cfg(test)]
 mod contract_check;

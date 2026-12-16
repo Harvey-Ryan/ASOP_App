@@ -64,3 +64,18 @@ OSI-approved and permissive (MIT-equivalent wording). Nothing else was loosened.
 `#![deny(unsafe_code)]`: `forbid` cannot be lifted for one module. The only
 `#[allow(unsafe_code)]` is `auth::credman` (Windows only): the four
 Credential Manager calls, each with a `SAFETY:` comment.
+
+## Phase 1b: game watcher, Game.log reader, presence (`crates/core`)
+
+No new crate. `windows-sys` (=0.61.2, already a direct dependency and in the
+tree through Tauri) gets more binding modules only: `Win32_Security` (type
+needed by `CreateEventW` / `CreateFileW`), `Win32_Storage_FileSystem`
+(`CreateFileW`, `ReadDirectoryChangesW`, `FindFirstChangeNotificationW`,
+`GetFileInformationByHandle`), `Win32_System_IO` (overlapped results,
+`CancelIoEx`), `Win32_System_Threading` (events, `OpenProcess`,
+`QueryFullProcessImageNameW`, `WaitForMultipleObjects`) and
+`Win32_System_Diagnostics_ToolHelp` (one process-list snapshot).
+`Cargo.lock` does not change.
+
+`unsafe` is now allowed in one more module, `crates/core/src/winsys.rs`
+(Windows only): the kernel32 calls above, each with a `SAFETY:` comment.
