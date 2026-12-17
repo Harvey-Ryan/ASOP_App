@@ -692,20 +692,28 @@ try {
   }
   $o.hotkey_thread_seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
   Check 'hotkeys: one asop-hotkeys thread while the game runs' $hk "after $($o.hotkey_thread_seconds) s; named threads: $(@(Names $root | Where-Object { $_ -like 'asop-*' }) -join ', ')"
-  function OverlayEx { $w = @(OverlayWindows $root | Where-Object { $_.Visible }) | Select-Object -First 1; if ($w) { $w } else { $null } }
-  # Wait until the overlay's ex style passes $test (timeout $secs); the last window seen.
+  # The overlay window now (shown or not), or $null.
+  function OverlayNow([uint32]$procId) {
+    $set = [System.Collections.Generic.HashSet[uint32]]::new()
+    foreach ($p in [Fp]::Tree($procId)) { [void]$set.Add($p.Pid) }
+    foreach ($x in [Fp]::Windows($set)) { if ($x.Title -eq $overlayTitle) { return $x } }
+    return $null
+  }
+  # Wait until the overlay passes $test (timeout $secs): ok, the last window seen, seconds.
   function WaitOverlay([scriptblock]$test, [int]$secs) {
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $w = $null
+    $last = $null
+    $ok = $false
     while ($clock.Elapsed.TotalSeconds -lt $secs) {
-      $w = OverlayEx
-      if ($w -and (& $test $w)) { return ,@($true, $w, [Math]::Round($clock.Elapsed.TotalSeconds, 1)) }
+      $last = OverlayNow $root
+      if ($null -ne $last -and [bool](& $test $last)) { $ok = $true; break }
       Start-Sleep -Milliseconds 200
     }
-    return ,@($false, $w, [Math]::Round($clock.Elapsed.TotalSeconds, 1))
+    if (-not $ok) { [void](UserWindows $root 'drawer wait timed out') }
+    return ,@($ok, $last, [Math]::Round($clock.Elapsed.TotalSeconds, 1))
   }
-  $isOpen = { param($w) (($w.Ex -band 0x00000020) -eq 0) -and (($w.Ex -band 0x08000000) -eq 0) }
-  $isClosed = { param($w) (($w.Ex -band 0x00000020) -ne 0) -and (($w.Ex -band 0x00080000) -ne 0) -and (($w.Ex -band 0x08000000) -ne 0) -and $w.LayeredDrawn -and $w.UserVisible }
+  $isOpen = { param($win) (($win.Ex -band 0x00000020) -eq 0) -and (($win.Ex -band 0x08000000) -eq 0) }
+  $isClosed = { param($win) (($win.Ex -band 0x00000020) -ne 0) -and (($win.Ex -band 0x00080000) -ne 0) -and (($win.Ex -band 0x08000000) -ne 0) -and $win.LayeredDrawn -and $win.UserVisible }
   $VK_CTRL = [uint16]0x11; $VK_SHIFT = [uint16]0x10; $VK_O = [uint16]0x4F; $VK_ESC = [uint16]0x1B
   if ($standInHwnd -ne 0) { [void][Fp]::SetForegroundWindow([IntPtr]$standInHwnd); Start-Sleep -Milliseconds 500 }
   $fgBeforeDrawer = [Fp]::Foreground()
