@@ -61,6 +61,26 @@ pub struct Settings {
     /// The in-game hotkeys (drawer, SOS). Added in schema 1 with defaults
     /// (`Ctrl+Shift+O`, `Ctrl+Shift+S`), so older files load.
     pub hotkeys: HotkeySettings,
+    /// The mining signature reader (Phase 2c): off by default, no area.
+    /// Added in schema 1 with defaults, so older files load.
+    pub mining: MiningSettings,
+}
+
+/// The mining signature reader's switch and the screen area it reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MiningSettings {
+    /// Read the area while the game runs (default off).
+    pub enabled: bool,
+    /// The area (physical pixels of one monitor), or `None` until picked.
+    pub region: Option<crate::mining::Region>,
+}
+
+impl MiningSettings {
+    /// The area, if any, is in range.
+    pub fn is_valid(&self) -> bool {
+        self.region.is_none_or(|r| r.is_valid())
+    }
 }
 
 /// The in-game hotkeys, as canonical binding text (`Ctrl+Shift+O`, see
@@ -72,19 +92,21 @@ pub struct HotkeySettings {
     pub drawer: String,
     /// Arm, then send, an SOS.
     pub sos: String,
+    /// Switch the mining reader on or off (Phase 2c).
+    pub mining: String,
 }
 
 impl Default for HotkeySettings {
     fn default() -> Self {
-        Self { drawer: crate::hotkeys::DEFAULT_DRAWER.to_owned(), sos: crate::hotkeys::DEFAULT_SOS.to_owned() }
+        Self { drawer: crate::hotkeys::DEFAULT_DRAWER.to_owned(), sos: crate::hotkeys::DEFAULT_SOS.to_owned(), mining: crate::mining::DEFAULT_HOTKEY.to_owned() }
     }
 }
 
 impl HotkeySettings {
-    /// Both bindings parse and differ.
+    /// Every binding parses and no two are the same.
     pub fn is_valid(&self) -> bool {
-        match (Binding::parse(&self.drawer), Binding::parse(&self.sos)) {
-            (Ok(d), Ok(s)) => d != s,
+        match (Binding::parse(&self.drawer), Binding::parse(&self.sos), Binding::parse(&self.mining)) {
+            (Ok(d), Ok(s), Ok(m)) => d != s && d != m && s != m,
             _ => false,
         }
     }
@@ -94,6 +116,7 @@ impl HotkeySettings {
         match a {
             HotkeyAction::Drawer => Some(&self.drawer),
             HotkeyAction::Sos => Some(&self.sos),
+            HotkeyAction::Mining => Some(&self.mining),
             HotkeyAction::Close => None,
         }
     }
@@ -109,7 +132,7 @@ impl HotkeySettings {
     fn repair(&mut self) -> bool {
         let d = Self::default();
         let mut reset = false;
-        for (slot, def) in [(&mut self.drawer, d.drawer.clone()), (&mut self.sos, d.sos.clone())] {
+        for (slot, def) in [(&mut self.drawer, d.drawer.clone()), (&mut self.sos, d.sos.clone()), (&mut self.mining, d.mining.clone())] {
             match crate::hotkeys::canonical(slot) {
                 Some(c) => *slot = c,
                 None => {
@@ -325,6 +348,7 @@ impl Default for Settings {
             alerts: Alerts::default(),
             overlay: OverlaySettings::default(),
             hotkeys: HotkeySettings::default(),
+            mining: MiningSettings::default(),
         }
     }
 }
@@ -366,14 +390,30 @@ impl Settings {
         Ok(())
     }
 
-    /// Set one hotkey (`Drawer` or `Sos`). Refused if it does not parse, or
-    /// is the other one's binding; stored as canonical text.
+    /// Switch the mining reader on or off.
+    pub fn set_mining_enabled(&mut self, on: bool) {
+        self.mining.enabled = on;
+    }
+
+    /// Set (or forget, `None`) the mining reader's area. Out of range is refused.
+    pub fn set_mining_region(&mut self, r: Option<crate::mining::Region>) -> Result<(), SettingsError> {
+        let next = MiningSettings { region: r, ..self.mining };
+        if !next.is_valid() {
+            return Err(SettingsError::BadRegion);
+        }
+        self.mining = next;
+        Ok(())
+    }
+
+    /// Set one hotkey (`Drawer`, `Sos` or `Mining`). Refused if it does not
+    /// parse, or is another one's binding; stored as canonical text.
     pub fn set_hotkey(&mut self, a: HotkeyAction, text: &str) -> Result<Binding, SettingsError> {
         let b = Binding::parse(text).map_err(SettingsError::BadHotkey)?;
         let mut next = self.hotkeys.clone();
         match a {
             HotkeyAction::Drawer => next.drawer = b.to_string(),
             HotkeyAction::Sos => next.sos = b.to_string(),
+            HotkeyAction::Mining => next.mining = b.to_string(),
             HotkeyAction::Close => return Err(SettingsError::BadHotkey(BindingError::Malformed)),
         }
         if !next.is_valid() {
@@ -423,8 +463,10 @@ pub enum SettingsError {
     BadOverlay,
     /// A hotkey binding is not acceptable.
     BadHotkey(BindingError),
-    /// The two hotkeys would be the same.
+    /// Two hotkeys would be the same.
     SameHotkey,
+    /// The mining area is out of range.
+    BadRegion,
 }
 
 impl fmt::Display for SettingsError {
@@ -436,7 +478,8 @@ impl fmt::Display for SettingsError {
             Self::BadId => f.write_str("invalid server id"),
             Self::BadOverlay => f.write_str("overlay value out of range"),
             Self::BadHotkey(e) => write!(f, "{e}"),
-            Self::SameHotkey => f.write_str("The drawer and SOS keys must differ."),
+            Self::SameHotkey => f.write_str("Each hotkey must be different."),
+            Self::BadRegion => f.write_str("mining area out of range"),
         }
     }
 }
@@ -527,6 +570,11 @@ impl SettingsStore {
         if s.hotkeys.repair() {
             reset = true;
         }
+        if !s.mining.is_valid() {
+            // Keep the switch; a bad area is forgotten (picked again).
+            s.mining.region = None;
+            reset = true;
+        }
         (s, reset.then_some(Recovery::ValuesReset))
     }
 
@@ -570,6 +618,9 @@ impl SettingsStore {
         }
         if !settings.hotkeys.is_valid() {
             return Err(SettingsError::SameHotkey);
+        }
+        if !settings.mining.is_valid() {
+            return Err(SettingsError::BadRegion);
         }
         fs::create_dir_all(&self.dir)?;
         let mut doc = settings.clone();
@@ -885,14 +936,22 @@ mod tests {
         st.save(&s).unwrap();
         assert_eq!(st.load(), (s.clone(), None));
         let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(st.path()).unwrap()).unwrap();
-        assert_eq!(v["hotkeys"], serde_json::json!({"drawer":"Ctrl+Shift+D","sos":"Ctrl+Alt+F12"}));
+        assert_eq!(v["hotkeys"], serde_json::json!({"drawer":"Ctrl+Shift+D","sos":"Ctrl+Alt+F12","mining":"Ctrl+Shift+M"}));
+        // The mining key (Phase 2c) follows the same rules: never another key's binding.
+        let mut m = s.clone();
+        assert!(matches!(m.set_hotkey(HotkeyAction::Mining, "ctrl+shift+d"), Err(SettingsError::SameHotkey)));
+        assert_eq!(m.set_hotkey(HotkeyAction::Mining, "Alt+F7").unwrap().to_string(), "Alt+F7");
+        fs::write(st.path(), r#"{"schema_version":1,"hotkeys":{"drawer":"Ctrl+Shift+M","mining":"Ctrl+Shift+M"}}"#).unwrap();
+        let (l, rec) = st.load();
+        assert_eq!(rec, Some(Recovery::ValuesReset));
+        assert_eq!(l.hotkeys, HotkeySettings::default());
         // Refused: unparsable, Shift-only letters, the other's binding, Escape's slot; unchanged after.
         for (a, bad) in [(HotkeyAction::Drawer, "O"), (HotkeyAction::Sos, "Shift+S"), (HotkeyAction::Sos, "Ctrl+Shift+D"), (HotkeyAction::Drawer, "ctrl+alt+F12"), (HotkeyAction::Close, "Ctrl+X")] {
             let mut c = s.clone();
             assert!(c.set_hotkey(a, bad).is_err(), "{bad}");
             assert_eq!(c, s, "unchanged after {bad}");
         }
-        let same = Settings { hotkeys: HotkeySettings { drawer: "Ctrl+K".into(), sos: "ctrl+k".into() }, ..Settings::default() };
+        let same = Settings { hotkeys: HotkeySettings { drawer: "Ctrl+K".into(), sos: "ctrl+k".into(), mining: "Ctrl+Shift+M".into() }, ..Settings::default() };
         assert!(matches!(st.save(&same), Err(SettingsError::SameHotkey)));
         // On load: a bad one goes back to its default, the same pair back to both defaults.
         for (doc, drawer, sos) in [
@@ -912,6 +971,45 @@ mod tests {
         assert_eq!(st.load(), (Settings::default(), Some(Recovery::Corrupt)));
         assert_eq!(HotkeySettings::default().binding(HotkeyAction::Close), None);
         assert_eq!(HotkeySettings::default().binding(HotkeyAction::Sos).map(|b| b.to_string()).as_deref(), Some("Ctrl+Shift+S"));
+    }
+
+    #[test]
+    fn mining_defaults_migration_and_ranges() {
+        use crate::mining::Region;
+        let (_d, st) = store();
+        // Older files (no mining block) load switched off, with no area.
+        fs::write(st.path(), r#"{"schema_version":1,"theme":"rsi"}"#).unwrap();
+        let (s, rec) = st.load();
+        assert_eq!(rec, None);
+        assert_eq!(s.mining, MiningSettings { enabled: false, region: None });
+        assert_eq!(s.hotkeys.mining, "Ctrl+Shift+M");
+        // Set, round trip, camelCase on disk.
+        let mut s = Settings::default();
+        s.set_mining_enabled(true);
+        let r = Region { monitor: 1, x: 40, y: 400, w: 420, h: 140 };
+        s.set_mining_region(Some(r)).unwrap();
+        st.save(&s).unwrap();
+        assert_eq!(st.load(), (s.clone(), None));
+        let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(st.path()).unwrap()).unwrap();
+        assert_eq!(v["mining"], serde_json::json!({"enabled":true,"region":{"monitor":1,"x":40,"y":400,"w":420,"h":140}}));
+        // Out of range: refused on set and save, unchanged.
+        for bad in [Region { w: 2, ..r }, Region { h: 9000, ..r }, Region { x: -5, ..r }, Region { monitor: 40, ..r }] {
+            let mut c = s.clone();
+            assert!(matches!(c.set_mining_region(Some(bad)), Err(SettingsError::BadRegion)));
+            assert_eq!(c, s);
+            let raw = Settings { mining: MiningSettings { enabled: true, region: Some(bad) }, ..Settings::default() };
+            assert!(matches!(st.save(&raw), Err(SettingsError::BadRegion)));
+        }
+        // On load: a bad area is forgotten, the switch kept.
+        fs::write(st.path(), r#"{"schema_version":1,"mining":{"enabled":true,"region":{"monitor":0,"x":0,"y":0,"w":1,"h":1}}}"#).unwrap();
+        let (l, rec) = st.load();
+        assert_eq!(rec, Some(Recovery::ValuesReset));
+        assert_eq!(l.mining, MiningSettings { enabled: true, region: None });
+        // Wrong types are corrupt.
+        fs::write(st.path(), r#"{"schema_version":1,"mining":{"enabled":"yes"}}"#).unwrap();
+        assert_eq!(st.load().1, Some(Recovery::Corrupt));
+        s.set_mining_region(None).unwrap();
+        assert_eq!(s.mining.region, None);
     }
 
     #[test]

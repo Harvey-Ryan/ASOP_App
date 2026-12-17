@@ -1,0 +1,22 @@
+{
+  "success": true,
+  "data": {
+    "_note": "Synthetic rocks for tests and the CI demo build; not game data.",
+    "build": "test",
+    "ores": [],
+    "signatures": [
+      { "rock": "Quantanium (Raw)", "ore": "quantanium", "method": "ship", "signature": 1585, "maxCluster": 2, "places": ["Lyria", "Wala"] },
+      { "rock": "Gold (Raw)", "ore": "gold", "method": "ship", "signature": 2350, "maxCluster": 5, "places": ["Wala"] },
+      { "rock": "Laranite (Raw)", "ore": "laranite", "method": "ship", "signature": 4075, "maxCluster": 4, "places": ["Daymar", "Aberdeen", "Yela"] },
+      { "rock": "Agricium (Raw)", "ore": "agricium", "method": "ship", "signature": 1630, "maxCluster": 2, "places": ["Arial"] },
+      { "rock": "Hadanite", "ore": "hadanite", "method": "roc", "signature": 1200, "maxCluster": 25, "places": ["Daymar"] },
+      { "rock": "Aphorite", "ore": "aphorite", "method": "roc", "signature": 1200, "maxCluster": 25, "places": ["Yela"] },
+      { "rock": "Salvage panel", "ore": "salvage", "method": "salvage", "signature": 2100, "maxCluster": 8, "places": [] },
+      { "rock": "Iron (Raw)", "ore": "iron", "method": "ship", "signature": 777, "places": ["Hurston"] },
+      { "rock": "Copper (Raw)", "ore": "copper", "method": "ship", "signature": 5000, "maxCluster": 6, "places": ["Cellin"] },
+      { "rock": "Nothing", "ore": "x", "method": "ship", "signature": 0, "maxCluster": 1, "places": [] }
+    ],
+    "spots": [],
+    "lasers": []
+  }
+}

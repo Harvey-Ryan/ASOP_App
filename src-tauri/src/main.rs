@@ -95,7 +95,8 @@ use asop_core::asop::Client;
 use asop_core::notify::{parse_activation, Activation, Fanout, Fetch, Hub, Sink};
 use asop_core::actionmaps;
 use asop_core::hotkeys::{self, Binding, HotkeyAction, HotkeyService, HotkeysView, KeyState, SosArm, SosPress};
-use asop_core::overlay::{self, BannerSink, Layout, MonitorArea, MonitorView, OverlayPush, OverlayView};
+use asop_core::mining::{self, Drag, MiningEvent, MiningService, MiningView, Reading};
+use asop_core::overlay::{self, Banner, BannerSink, Layout, MonitorArea, MonitorView, OverlayPush, OverlayView};
 use asop_core::party::{Party, PartyConfig, PartyPanel};
 use asop_core::sos::{HelpPanel, LiveSource, Sos, SosConfig, SosDraft};
 use asop_core::auth::{self, SignInPrompt};
@@ -216,6 +217,9 @@ fn start_removal(app: &AppHandle) {
         }
         if let Some(k) = h.try_state::<Arc<Keys>>() {
             k.svc.stop();
+        }
+        if let Some(m) = h.try_state::<Arc<Mining>>() {
+            m.svc.stop();
         }
         if let Some(g) = h.try_state::<Arc<GameServices>>() {
             g.shutdown();
@@ -474,11 +478,13 @@ struct OverlayState {
     drawer: Mutex<Option<isize>>,
     /// The SOS key's arm/confirm state.
     sos_arm: Mutex<SosArm>,
+    /// Picking the mining area: the window covers its monitor (drawer open).
+    picking: AtomicBool,
 }
 
 impl OverlayState {
     fn new(banner: Arc<BannerSink>) -> Self {
-        Self { game_running: AtomicBool::new(false), building: AtomicBool::new(false), banner, drawer: Mutex::new(None), sos_arm: Mutex::new(SosArm::default()) }
+        Self { game_running: AtomicBool::new(false), building: AtomicBool::new(false), banner, drawer: Mutex::new(None), sos_arm: Mutex::new(SosArm::default()), picking: AtomicBool::new(false) }
     }
     fn drawer_open(&self) -> bool {
         self.drawer.lock().map(|d| d.is_some()).unwrap_or(false)
@@ -491,7 +497,10 @@ fn request_overlay_sync(app: &AppHandle) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || sync_overlay(&h));
     let h = app.clone();
-    tauri::async_runtime::spawn_blocking(move || sync_hotkeys(&h));
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_hotkeys(&h);
+        sync_mining(&h);
+    });
 }
 
 // ── In-game hotkeys (Phase 2b) ──────────────────────────────────────────────
@@ -557,6 +566,12 @@ fn on_hotkey(app: &AppHandle, a: HotkeyAction) {
             let _ = app.run_on_main_thread(move || set_drawer(&h, if a == HotkeyAction::Close { Some(false) } else { None }));
         }
         HotkeyAction::Sos => sos_hotkey(app),
+        HotkeyAction::Mining => {
+            let h = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = toggle_mining(&h);
+            });
+        }
     }
 }
 
@@ -620,6 +635,9 @@ fn set_drawer(app: &AppHandle, want: Option<bool>) {
     } else {
         let prev = d.take().unwrap_or(0);
         drop(d);
+        if st.picking.swap(false, Ordering::SeqCst) {
+            st.banner.push(&OverlayPush::Pick { open: false });
+        }
         st.banner.push(&OverlayPush::Drawer { open: false });
         // Never leave a window that catches clicks: if this fails, the
         // overlay goes (it is rebuilt at the next game start).
@@ -707,7 +725,7 @@ fn get_hotkeys(app: AppHandle, settings: State<'_, AppSettings>) -> UiResult<Hot
     Ok(hotkeys_view(&app, &s))
 }
 
-/// Main window: set one hotkey (`which`: `drawer` or `sos`). Refused if it
+/// Main window: set one hotkey (`which`: `drawer`, `sos` or `mining`). Refused if it
 /// does not parse, is the other key, or the game binds the same keys (in
 /// any channel's actionmaps.xml, read-only). Re-registers at once while the
 /// game runs.
@@ -723,7 +741,7 @@ async fn set_hotkey(which: String, binding: String, app: AppHandle) -> UiResult<
     let settings = app.state::<AppSettings>();
     let s = save_settings(&settings, |s| {
         s.set_hotkey(a, &b.to_string()).map(|_| ()).map_err(|e| match e {
-            asop_core::settings::SettingsError::SameHotkey => UiError { code: "same", message: "The drawer and SOS keys must differ.".into() },
+            asop_core::settings::SettingsError::SameHotkey => UiError { code: "same", message: "Each hotkey must be different.".into() },
             other => UiError { code: "invalid", message: other.to_string() },
         })
     })?;
@@ -830,7 +848,14 @@ fn place_overlay(app: &AppHandle, w: &WebviewWindow, o: &OverlaySettings, drawer
     let Some(i) = overlay::pick_monitor(o.monitor, monitors.len(), pi) else { return };
     let m = &monitors[i];
     let area = MonitorArea { x: m.position().x, y: m.position().y, width: m.size().width, height: m.size().height, scale: m.scale_factor() };
-    let r = if drawer { overlay::place_drawer(o, &area) } else { overlay::place(o, &area) };
+    let picking = app.try_state::<Arc<OverlayState>>().is_some_and(|st| st.picking.load(Ordering::SeqCst));
+    let r = if picking {
+        overlay::Rect { x: area.x, y: area.y, width: area.width, height: area.height }
+    } else if drawer {
+        overlay::place_drawer(o, &area)
+    } else {
+        overlay::place(o, &area)
+    };
     // Position first: crossing to a monitor of another DPI resizes the window.
     if let Err(e) = w.set_position(PhysicalPosition::new(r.x, r.y)).and_then(|_| w.set_size(PhysicalSize::new(r.width, r.height))) {
         eprintln!("overlay: could not be placed: {e}");
@@ -904,6 +929,270 @@ fn overlay_subscribe(on_push: Channel<OverlayPush>, window: tauri::Window, st: S
         }
     }
     Ok(())
+}
+
+// ── Mining signature reader (Phase 2c) ──────────────────────────────────────
+
+/// The ONE mining reader and what the window and drawer show of it.
+struct Mining {
+    svc: MiningService,
+    /// The last reading this session (memory only).
+    last: Mutex<Option<Reading>>,
+    /// Why it is not reading, or the rock list is missing.
+    problem: Mutex<Option<String>>,
+    /// It stopped itself on an error: not started again until the player
+    /// switches it on again, picks an area, or the game starts again.
+    failed: AtomicBool,
+    /// One [`sync_mining`] at a time.
+    sync: Mutex<()>,
+}
+
+/// CI only (`ui-demo`): a line on stderr the workflow waits for.
+#[cfg(feature = "ui-demo")]
+fn demo_mining(line: &str) {
+    eprintln!("demo-mining: {line}");
+}
+#[cfg(not(feature = "ui-demo"))]
+fn demo_mining(_: &str) {}
+
+/// Where the area is on the screen now (its monitor may be gone).
+fn mining_rect(app: &AppHandle, r: &mining::Region) -> Option<mining::ScreenRect> {
+    let monitors = app.available_monitors().ok()?;
+    let m = monitors.get(r.monitor as usize)?;
+    mining::clamp_region(r, m.position().x, m.position().y, m.size().width, m.size().height)
+}
+
+fn mining_view(app: &AppHandle) -> MiningView {
+    let s = app.try_state::<AppSettings>().and_then(|st| settings_now(&st).ok()).unwrap_or_default();
+    let (running, last, problem) = match app.try_state::<Arc<Mining>>() {
+        Some(m) => (m.svc.is_running(), m.last.lock().ok().and_then(|l| l.clone()), m.problem.lock().ok().and_then(|p| p.clone())),
+        None => (false, None, None),
+    };
+    MiningView { enabled: s.mining.enabled, region: s.mining.region, hotkey: s.hotkeys.mining, running, last, problem }
+}
+
+/// Tell the drawer and the main window that the reader changed.
+fn push_mining(app: &AppHandle) {
+    if let Some(st) = app.try_state::<Arc<OverlayState>>() {
+        st.banner.push(&OverlayPush::Mining { mining: mining_view(app) });
+    }
+    if let Some(slot) = app.try_state::<PushSlot>() {
+        slot.send(Push::Refetch { areas: vec!["mining"] });
+    }
+}
+
+fn mining_banner(app: &AppHandle, title: String, body: String) {
+    if let Some(st) = app.try_state::<Arc<OverlayState>>() {
+        st.banner.push(&OverlayPush::Banner { banner: Banner { area: "mining", title, body, urgent: false } });
+    }
+}
+
+/// The reader thread's reports (on that thread: short work only).
+fn on_mining(app: &AppHandle, e: MiningEvent) {
+    let Some(m) = app.try_state::<Arc<Mining>>() else { return };
+    match e {
+        MiningEvent::Reading(r) => {
+            demo_mining(&format!("read={} match={}", r.value, r.summary));
+            mining_banner(app, mining::banner_title(&r), r.summary.clone());
+            if let Ok(mut l) = m.last.lock() {
+                *l = Some(r);
+            }
+        }
+        MiningEvent::NoData(msg) => {
+            demo_mining(&format!("no data: {msg}"));
+            mining_banner(app, "Mining reader".into(), msg.clone());
+            if let Ok(mut p) = m.problem.lock() {
+                *p = Some(msg);
+            }
+        }
+        MiningEvent::Failed(msg) => {
+            demo_mining(&format!("failed: {msg}"));
+            eprintln!("mining: stopped on an error");
+            m.failed.store(true, Ordering::SeqCst);
+            mining_banner(app, "Mining reader stopped".into(), msg.clone());
+            if let Ok(mut p) = m.problem.lock() {
+                *p = Some(msg);
+            }
+        }
+    }
+    push_mining(app);
+}
+
+/// Make the reader match the game, the switch and the area: running while
+/// the game runs with the switch on and an area on a monitor that exists,
+/// stopped otherwise. Blocking pool only (waits for the thread to end).
+fn sync_mining(app: &AppHandle) {
+    let (Some(st), Some(settings), Some(m)) = (app.try_state::<Arc<OverlayState>>(), app.try_state::<AppSettings>(), app.try_state::<Arc<Mining>>()) else { return };
+    let _one = m.sync.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(s) = settings_now(&settings) else { return };
+    let want = st.game_running.load(Ordering::SeqCst) && s.mining.enabled && REMOVING.get().is_none();
+    let rect = s.mining.region.and_then(|r| mining_rect(app, &r));
+    let was = m.svc.is_running();
+    match (want, rect) {
+        (true, Some(rect)) if !m.failed.load(Ordering::SeqCst) => {
+            if !m.svc.reads(rect) {
+                if let Ok(mut p) = m.problem.lock() {
+                    *p = None;
+                }
+                if let Err(e) = m.svc.start(rect) {
+                    eprintln!("mining: could not start: {e}");
+                }
+            }
+        }
+        (true, None) => {
+            m.svc.stop();
+            if let Ok(mut p) = m.problem.lock() {
+                *p = Some(if s.mining.region.is_none() { "Pick the area where the scan number shows." } else { "The picked area is not on any screen now. Pick it again." }.to_owned());
+            }
+        }
+        _ => m.svc.stop(),
+    }
+    if was != m.svc.is_running() {
+        demo_mining(if was { "stopped" } else { "started" });
+        push_mining(app);
+    }
+}
+
+/// Switch the reader on or off (main window, drawer, hotkey). Blocking pool.
+fn set_mining_on(app: &AppHandle, on: bool) -> UiResult<MiningView> {
+    let settings = app.state::<AppSettings>();
+    save_settings(&settings, |s| {
+        s.set_mining_enabled(on);
+        Ok(())
+    })?;
+    if let Some(m) = app.try_state::<Arc<Mining>>() {
+        if on {
+            m.failed.store(false, Ordering::SeqCst);
+        }
+    }
+    sync_mining(app);
+    push_mining(app);
+    Ok(mining_view(app))
+}
+
+/// The mining key: toggle, and say so on the banner.
+fn toggle_mining(app: &AppHandle) -> UiResult<MiningView> {
+    let on = !settings_now(&app.state::<AppSettings>())?.mining.enabled;
+    let v = set_mining_on(app, on)?;
+    let body = match (on, v.region.is_some()) {
+        (true, true) => "Reading the scan number.",
+        (true, false) => "Pick the area first (drawer > Mining).",
+        (false, _) => "Switched off.",
+    };
+    mining_banner(app, format!("Mining reader {}", if on { "on" } else { "off" }), body.into());
+    demo_mining(if on { "toggled on" } else { "toggled off" });
+    Ok(v)
+}
+
+/// Start picking the area: the drawer opens and the overlay grows over its
+/// whole monitor; the page shows a see-through layer to drag a box on.
+/// Main thread only. Fails if the overlay is not up (the game is not running).
+fn start_pick(app: &AppHandle) -> UiResult<()> {
+    let (Some(st), Some(settings)) = (app.try_state::<Arc<OverlayState>>(), app.try_state::<AppSettings>()) else { return Err(UiError::invalid()) };
+    let Some(w) = app.get_webview_window(overlay::LABEL) else {
+        return Err(UiError::failed("Start the game first: the area is picked over the game, on the overlay."));
+    };
+    st.picking.store(true, Ordering::SeqCst);
+    set_drawer(app, Some(true));
+    let s = settings_now(&settings)?;
+    place_overlay(app, &w, &s.overlay, true);
+    st.banner.push(&OverlayPush::Pick { open: true });
+    Ok(())
+}
+
+/// The overlay's monitor (index, origin, size, scale), as `place_overlay` picks it.
+fn overlay_monitor(app: &AppHandle, o: &OverlaySettings) -> Option<(u32, MonitorArea)> {
+    let monitors = app.available_monitors().ok()?;
+    let primary = app.primary_monitor().ok().flatten();
+    let pi = primary.and_then(|p| monitors.iter().position(|m| m.position() == p.position() && m.size() == p.size()));
+    let i = overlay::pick_monitor(o.monitor, monitors.len(), pi)?;
+    let m = &monitors[i];
+    Some((i as u32, MonitorArea { x: m.position().x, y: m.position().y, width: m.size().width, height: m.size().height, scale: m.scale_factor() }))
+}
+
+/// End picking: save the dragged box (if any) as the area, shrink back to
+/// the drawer. Main thread only.
+fn end_pick(app: &AppHandle, area: Option<Drag>) -> UiResult<MiningView> {
+    let (Some(st), Some(settings)) = (app.try_state::<Arc<OverlayState>>(), app.try_state::<AppSettings>()) else { return Err(UiError::invalid()) };
+    if !st.picking.swap(false, Ordering::SeqCst) {
+        return Err(UiError::invalid());
+    }
+    st.banner.push(&OverlayPush::Pick { open: false });
+    let s = settings_now(&settings)?;
+    if let Some(w) = app.get_webview_window(overlay::LABEL) {
+        place_overlay(app, &w, &s.overlay, st.drawer_open());
+    }
+    if let Some(d) = area {
+        let (i, m) = overlay_monitor(app, &s.overlay).ok_or_else(|| UiError::failed("The overlay's monitor is gone."))?;
+        let r = mining::region_from_drag(i, d, m.scale, (m.width, m.height)).ok_or_else(|| UiError::failed("That box is too small. Drag around the scan number."))?;
+        save_settings(&settings, |s| s.set_mining_region(Some(r)).map_err(|_| UiError::invalid()))?;
+        if let Some(mm) = app.try_state::<Arc<Mining>>() {
+            mm.failed.store(false, Ordering::SeqCst);
+        }
+        let h = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            sync_mining(&h);
+            push_mining(&h);
+        });
+    }
+    Ok(mining_view(app))
+}
+
+/// Main window: the mining reader's switch, area, key and last reading.
+#[tauri::command]
+fn get_mining(app: AppHandle) -> UiResult<MiningView> {
+    Ok(mining_view(&app))
+}
+
+/// Main window: switch the reader on or off; `forget_area` clears the area.
+#[tauri::command]
+async fn set_mining(enabled: bool, forget_area: bool, app: AppHandle) -> UiResult<MiningView> {
+    if forget_area {
+        let settings = app.state::<AppSettings>();
+        save_settings(&settings, |s| s.set_mining_region(None).map_err(|_| UiError::invalid()))?;
+    }
+    blocking(move || set_mining_on(&app, enabled)).await
+}
+
+/// Main window: "Pick the area" (on the overlay, over the game).
+#[tauri::command]
+async fn mining_pick(app: AppHandle) -> UiResult<Done> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(start_pick(&h));
+    })
+    .map_err(|_| UiError::failed("The overlay is not available."))?;
+    blocking(move || rx.recv().unwrap_or_else(|_| Err(UiError::failed("The overlay is not available.")))).await?;
+    Ok(Done { message: "Drag a box around the scan number on the overlay. Escape cancels.".to_owned() })
+}
+
+/// Overlay window, one command for the drawer's Mining panel and the
+/// picker: `status`, `toggle`, `pick`, `pickDone` (with `area`, CSS pixels
+/// of the full-monitor page) and `pickCancel`. Refused from any other window.
+#[tauri::command]
+async fn overlay_mining(action: String, area: Option<Drag>, window: tauri::Window, app: AppHandle) -> UiResult<MiningView> {
+    from_overlay(&window)?;
+    match action.as_str() {
+        "status" => Ok(mining_view(&app)),
+        "toggle" => blocking(move || toggle_mining(&app)).await,
+        "pick" | "pickDone" | "pickCancel" => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let h = app.clone();
+            let a = action.clone();
+            app.run_on_main_thread(move || {
+                let r = match a.as_str() {
+                    "pick" => start_pick(&h).map(|_| mining_view(&h)),
+                    "pickDone" => end_pick(&h, area),
+                    _ => end_pick(&h, None),
+                };
+                let _ = tx.send(r);
+            })
+            .map_err(|_| UiError::invalid())?;
+            blocking(move || rx.recv().unwrap_or_else(|_| Err(UiError::invalid()))).await
+        }
+        _ => Err(UiError::invalid()),
+    }
 }
 
 // ── SOS and party ───────────────────────────────────────────────────────────
@@ -1280,7 +1569,11 @@ fn main() {
             overlay_subscribe,
             get_hotkeys,
             set_hotkey,
-            overlay_drawer_close
+            overlay_drawer_close,
+            get_mining,
+            set_mining,
+            mining_pick,
+            overlay_mining
         ])
         // The window and its web view are destroyed on close: drop what was
         // held for it (the update channel, the server tags).
@@ -1386,10 +1679,34 @@ fn main() {
                 svc: HotkeyService::new(hotkeys::system(), move |a| on_hotkey(&pressed, a), move || to_settings.send(Push::Refetch { areas: vec!["settings"] })),
                 sync: Mutex::new(()),
             }));
+            // Mining reader: ONE thread while the game runs with its switch
+            // on and an area picked (see sync_mining). The rock list comes
+            // from ASOP's public route (the demo build: a synthetic list).
+            #[cfg(not(feature = "ui-demo"))]
+            let fetch: mining::Fetcher = {
+                let client = Client::production();
+                Arc::new(move || client.mining().map_err(|e| mining::MiningError::Network(e.to_string())))
+            };
+            #[cfg(feature = "ui-demo")]
+            let fetch: mining::Fetcher = Arc::new(|| Ok(mining::fixture()));
+            let seen = app.handle().clone();
+            app.manage(Arc::new(Mining {
+                svc: MiningService::new(mining::system(), fetch, move |e| on_mining(&seen, e), mining::READ_EVERY),
+                last: Mutex::new(None),
+                problem: Mutex::new(None),
+                failed: AtomicBool::new(false),
+                sync: Mutex::new(()),
+            }));
             let on_game = app.handle().clone();
             let flag = ov.clone();
             services.add_game_listener(move |running| {
                 flag.game_running.store(running, Ordering::SeqCst);
+                if running {
+                    // A new game: an earlier error may be gone.
+                    if let Some(m) = on_game.try_state::<Arc<Mining>>() {
+                        m.failed.store(false, Ordering::SeqCst);
+                    }
+                }
                 request_overlay_sync(&on_game);
             });
             // CI only: `--demo-overlay` shows the overlay as if the game ran.
@@ -1521,6 +1838,9 @@ fn main() {
             // The hotkeys go first: nothing registered outlives the app.
             if let Some(k) = app.try_state::<Arc<Keys>>() {
                 k.svc.stop();
+            }
+            if let Some(m) = app.try_state::<Arc<Mining>>() {
+                m.svc.stop();
             }
             if let Some(g) = app.try_state::<Arc<GameServices>>() {
                 g.shutdown();
