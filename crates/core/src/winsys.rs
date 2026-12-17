@@ -30,6 +30,8 @@
 //!   Windows needs before it draws a layered window. Only
 //!   [`crate::overlay::show_without_focus`] calls it, with the app's own
 //!   overlay window.
+//! - user32 `SetWindowDisplayAffinity`: leave the overlay out of screen
+//!   copies while the mining reader runs ([`crate::overlay::exclude_from_capture`]).
 //! - user32 `GetForegroundWindow` / `SetForegroundWindow`: the overlay
 //!   drawer records which window had the foreground when it opens (the
 //!   game), takes the foreground so the player can click and press Escape,
@@ -412,6 +414,17 @@ pub(crate) fn open_in_browser(url: &str) -> io::Result<()> {
 }
 
 // ── The overlay window ───────────────────────────────────────────────────────
+
+/// Leave the app's overlay window out of screen copies (`WDA_EXCLUDEFROMCAPTURE`,
+/// Windows 10 2004+) while the mining reader copies the screen, so the banner
+/// is never read as the scan number; `WDA_NONE` puts it back. True if done.
+pub(crate) fn exclude_from_capture(hwnd: isize, exclude: bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+    let h = hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: plain values only; user32 checks the window handle and fails
+    // on one that is not a window of this process.
+    unsafe { IsWindow(h) != 0 && SetWindowDisplayAffinity(h, if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) != 0 }
+}
 
 /// Show `hwnd` (the app's own overlay window: layered and click-through)
 /// topmost without activating it. True if every call succeeded.
