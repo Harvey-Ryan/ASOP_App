@@ -828,6 +828,10 @@ fn build_overlay(app: &AppHandle, st: &OverlayState, o: &OverlaySettings) {
             if !overlay::show_without_focus(h.0 as isize) {
                 eprintln!("overlay: shown, but not every window call succeeded");
             }
+            // Built while the mining reader already runs: out of its copies too.
+            if app.try_state::<Arc<Mining>>().is_some_and(|m| m.svc.is_running()) {
+                let _ = overlay::exclude_from_capture(h.0 as isize, true);
+            }
         }
         Err(e) => {
             eprintln!("overlay: no window handle: {e}");
@@ -957,10 +961,23 @@ fn demo_mining(line: &str) {
 #[cfg(not(feature = "ui-demo"))]
 fn demo_mining(_: &str) {}
 
+/// Leave the overlay window out of screen copies (or put it back).
+fn exclude_overlay_from_capture(app: &AppHandle, exclude: bool) {
+    #[cfg(windows)]
+    if let Some(Ok(h)) = app.get_webview_window(overlay::LABEL).map(|w| w.hwnd()) {
+        if !overlay::exclude_from_capture(h.0 as isize, exclude) {
+            eprintln!("overlay: could not change capture exclusion");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, exclude);
+}
+
 /// Where the area is on the screen now (its monitor may be gone).
 fn mining_rect(app: &AppHandle, r: &mining::Region) -> Option<mining::ScreenRect> {
     let monitors = app.available_monitors().ok()?;
-    let m = monitors.get(r.monitor as usize)?;
+    let corners: Vec<(i32, i32)> = monitors.iter().map(|m| (m.position().x, m.position().y)).collect();
+    let m = monitors.get(mining::region_monitor(r, &corners)?)?;
     mining::clamp_region(r, m.position().x, m.position().y, m.size().width, m.size().height)
 }
 
@@ -1049,6 +1066,9 @@ fn sync_mining(app: &AppHandle) {
         }
         _ => m.svc.stop(),
     }
+    // While the reader runs, the overlay is left out of screen copies, so
+    // its own banner can never be read as the scan number.
+    exclude_overlay_from_capture(app, m.svc.is_running());
     if was != m.svc.is_running() {
         demo_mining(if was { "stopped" } else { "started" });
         push_mining(app);
@@ -1126,7 +1146,8 @@ fn end_pick(app: &AppHandle, area: Option<Drag>) -> UiResult<MiningView> {
     }
     if let Some(d) = area {
         let (i, m) = overlay_monitor(app, &s.overlay).ok_or_else(|| UiError::failed("The overlay's monitor is gone."))?;
-        let r = mining::region_from_drag(i, d, m.scale, (m.width, m.height)).ok_or_else(|| UiError::failed("That box is too small. Drag around the scan number."))?;
+        let mut r = mining::region_from_drag(i, d, m.scale, (m.width, m.height)).ok_or_else(|| UiError::failed("That box is too small. Drag around the scan number."))?;
+        r.origin = Some([m.x, m.y]);
         save_settings(&settings, |s| s.set_mining_region(Some(r)).map_err(|_| UiError::invalid()))?;
         if let Some(mm) = app.try_state::<Arc<Mining>>() {
             mm.failed.store(false, Ordering::SeqCst);

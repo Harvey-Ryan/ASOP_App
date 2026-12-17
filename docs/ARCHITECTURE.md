@@ -289,8 +289,15 @@ subscribe to core services. A module that is switched off holds nothing.
   scaled 1-3x to about 40 px text) and read by `Windows.Media.Ocr`
   (`TryCreateFromUserProfileLanguages`, else en-US). The number is the
   longest 3-6 digit run after separators (`,` `.` space `'`) are joined
-  and OCR letter slips fixed (`mining::parse_number`). A new number is
-  reported once. Windows code (`mining_win.rs`, `unsafe` with `SAFETY:`
+  and OCR letter slips fixed (`mining::parse_number`). A number counts
+  only once seen twice in a row (`mining::Stabilizer`; an unchanged frame
+  after a read is the second sight), so one caught mid-animation is never
+  shown. A new number is reported once. While the thread runs the overlay
+  window is left out of screen copies (`SetWindowDisplayAffinity`,
+  `WDA_EXCLUDEFROMCAPTURE`), so its own banner is never read. The area
+  keeps its monitor's desktop corner (`Region.origin`) and finds that
+  monitor by it first (`mining::region_monitor`), since Windows can list
+  monitors in another order. Windows code (`mining_win.rs`, `unsafe` with `SAFETY:`
   notes) runs on that thread only; Windows' OCR does its async work on the
   OS thread pool.
 - Errors (no OCR language, capture failure) go to the banner once and end

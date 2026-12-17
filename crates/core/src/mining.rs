@@ -63,7 +63,10 @@ pub const TARGET_TEXT_PX: u32 = 40;
 // ── The area ────────────────────────────────────────────────────────────────
 
 /// The screen area to read: physical pixels, relative to the top-left corner
-/// of monitor `monitor` (an index into the app's monitor list).
+/// of monitor `monitor` (an index into the app's monitor list). `origin` is
+/// that monitor's top-left corner on the desktop when the area was picked:
+/// Windows can list monitors in another order after a restart or a display
+/// change, so the monitor is found by its corner first ([`region_monitor`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Region {
@@ -77,6 +80,23 @@ pub struct Region {
     pub w: u32,
     /// Height.
     pub h: u32,
+    /// The monitor's desktop corner when picked (areas saved before it was
+    /// kept: none, found by index only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<[i32; 2]>,
+}
+
+/// Which monitor `r` is on, given each monitor's desktop corner in the app's
+/// list order: the one at the corner it was picked on, else the one at its
+/// index, else none.
+pub fn region_monitor(r: &Region, corners: &[(i32, i32)]) -> Option<usize> {
+    if let Some([x, y]) = r.origin {
+        if let Some(i) = corners.iter().position(|&c| c == (x, y)) {
+            return Some(i);
+        }
+    }
+    let i = r.monitor as usize;
+    (i < corners.len()).then_some(i)
 }
 
 impl Region {
@@ -151,7 +171,7 @@ pub fn region_from_drag(monitor: u32, d: Drag, scale: f64, (mw, mh): (u32, u32))
     if rw < f64::from(REGION_MIN.0) || rh < f64::from(REGION_MIN.1) {
         return None;
     }
-    let r = Region { monitor, x: x0 as i32, y: y0 as i32, w: rw as u32, h: rh as u32 };
+    let r = Region { monitor, x: x0 as i32, y: y0 as i32, w: rw as u32, h: rh as u32, origin: None };
     r.is_valid().then_some(r)
 }
 
@@ -455,6 +475,34 @@ pub fn frame_hash(bgra: &[u8]) -> u64 {
     h
 }
 
+/// Holds a reading back until it is seen twice in a row, so a number caught
+/// mid-animation (the HUD counts up, glows, flickers) is never reported. An
+/// unchanged frame after a reading counts as the second sight: the same
+/// pixels give the same number.
+#[derive(Debug, Default, Clone)]
+pub struct Stabilizer {
+    candidate: Option<u32>,
+}
+
+impl Stabilizer {
+    /// A number read from a changed frame. Returns it once confirmed.
+    pub fn read(&mut self, v: u32) -> Option<u32> {
+        if self.candidate == Some(v) {
+            return Some(v);
+        }
+        self.candidate = Some(v);
+        None
+    }
+    /// The frame did not change since the last read.
+    pub fn held(&self) -> Option<u32> {
+        self.candidate
+    }
+    /// A frame with no number in it: forget the candidate.
+    pub fn clear(&mut self) {
+        self.candidate = None;
+    }
+}
+
 /// Says whether a frame differs from the last one seen.
 #[derive(Debug, Default, Clone)]
 pub struct ChangeGate {
@@ -751,6 +799,7 @@ impl Ctx {
         let sigs = self.data();
         let mut gate = ChangeGate::default();
         let mut last: Option<u32> = None;
+        let mut steady = Stabilizer::default();
         loop {
             match stop.recv_timeout(self.every) {
                 Err(RecvTimeoutError::Timeout) => {}
@@ -758,12 +807,23 @@ impl Ctx {
             }
             let (w, h) = eyes.size();
             let frame = eyes.grab()?;
-            if !gate.changed(frame_hash(frame)) {
-                continue;
-            }
-            let Some((pic, pw, ph)) = prepare(frame, w, h) else { continue };
-            let text = eyes.read(&pic, pw, ph)?;
-            let Some(v) = parse_number(&text) else { continue };
+            let confirmed = if gate.changed(frame_hash(frame)) {
+                let Some((pic, pw, ph)) = prepare(frame, w, h) else {
+                    steady.clear();
+                    continue;
+                };
+                let text = eyes.read(&pic, pw, ph)?;
+                match parse_number(&text) {
+                    Some(v) => steady.read(v),
+                    None => {
+                        steady.clear();
+                        None
+                    }
+                }
+            } else {
+                steady.held()
+            };
+            let Some(v) = confirmed else { continue };
             if last == Some(v) {
                 continue;
             }
@@ -822,6 +882,42 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_reading_counts_only_once_seen_twice() {
+        let mut s = Stabilizer::default();
+        assert_eq!(s.read(3170), None, "first sight is held back");
+        assert_eq!(s.read(3170), Some(3170), "second sight in a row confirms");
+        // Mid-animation: 3, 31, 317 then the real number.
+        let mut s = Stabilizer::default();
+        for v in [3, 31, 317] {
+            assert_eq!(s.read(v), None);
+        }
+        assert_eq!(s.read(3170), None);
+        assert_eq!(s.held(), Some(3170), "an unchanged frame is the second sight");
+        // A frame with no number forgets the candidate.
+        s.clear();
+        assert_eq!(s.held(), None);
+        assert_eq!(s.read(16300), None);
+    }
+
+    #[test]
+    fn the_area_follows_its_monitor_when_the_order_changes() {
+        let r = Region { monitor: 1, x: 10, y: 10, w: 100, h: 40, origin: Some([1920, 0]) };
+        // Same order: index 1.
+        assert_eq!(region_monitor(&r, &[(0, 0), (1920, 0)]), Some(1));
+        // Windows listed them the other way round: still the right one.
+        assert_eq!(region_monitor(&r, &[(1920, 0), (0, 0)]), Some(0));
+        // That monitor is gone: fall back to the index, if it exists.
+        assert_eq!(region_monitor(&r, &[(0, 0), (-1920, 0)]), Some(1));
+        assert_eq!(region_monitor(&r, &[(0, 0)]), None);
+        // Saved before corners were kept: index only.
+        let old = Region { origin: None, ..r };
+        assert_eq!(region_monitor(&old, &[(1920, 0), (0, 0)]), Some(1));
+        // Old settings without the field still load.
+        let v: Region = serde_json::from_str(r#"{"monitor":0,"x":1,"y":2,"w":100,"h":40}"#).unwrap();
+        assert_eq!(v.origin, None);
+    }
 
     #[test]
     fn numbers_from_noisy_ocr() {
@@ -928,7 +1024,7 @@ mod tests {
 
     #[test]
     fn region_rules_and_clamping() {
-        let r = Region { monitor: 0, x: 100, y: 50, w: 200, h: 60 };
+        let r = Region { monitor: 0, x: 100, y: 50, w: 200, h: 60, origin: None };
         assert!(r.is_valid());
         assert_eq!(clamp_region(&r, -1920, 0, 1920, 1080), Some(ScreenRect { x: -1820, y: 50, w: 200, h: 60 }));
         // Cut to the monitor's edge.
@@ -941,9 +1037,9 @@ mod tests {
             assert_eq!(clamp_region(&bad, 0, 0, 1920, 1080), None);
         }
         // A drag at 150 % on a 2560 x 1440 monitor.
-        assert_eq!(region_from_drag(1, Drag { x: 10.0, y: 20.0, w: 100.0, h: 30.0 }, 1.5, (2560, 1440)), Some(Region { monitor: 1, x: 15, y: 30, w: 150, h: 45 }));
+        assert_eq!(region_from_drag(1, Drag { x: 10.0, y: 20.0, w: 100.0, h: 30.0 }, 1.5, (2560, 1440)), Some(Region { monitor: 1, x: 15, y: 30, w: 150, h: 45, origin: None }));
         // Past the edge: cut.
-        assert_eq!(region_from_drag(0, Drag { x: 1900.0, y: 10.0, w: 100.0, h: 40.0 }, 1.0, (1920, 1080)), Some(Region { monitor: 0, x: 1900, y: 10, w: 20, h: 40 }));
+        assert_eq!(region_from_drag(0, Drag { x: 1900.0, y: 10.0, w: 100.0, h: 40.0 }, 1.0, (1920, 1080)), Some(Region { monitor: 0, x: 1900, y: 10, w: 20, h: 40, origin: None }));
         assert_eq!(region_from_drag(0, Drag { x: 10.0, y: 10.0, w: 3.0, h: 3.0 }, 1.0, (1920, 1080)), None);
         assert_eq!(region_from_drag(0, Drag { x: f64::NAN, y: 10.0, w: 100.0, h: 40.0 }, 1.0, (1920, 1080)), None);
         assert_eq!(region_from_drag(0, Drag { x: 0.0, y: 0.0, w: 4000.0, h: 900.0 }, 1.0, (3840, 2160)).map(|r| (r.w, r.h)), Some(REGION_MAX));

@@ -91,6 +91,14 @@ public static class Mc {
   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint a, bool i, uint pid);
   [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long c, out long e, out long k, out long u);
   [DllImport("psapi.dll")] static extern bool GetProcessMemoryInfo(IntPtr h, ref PMC_EX2 m, uint cb);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
+  [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr h, out uint a);
+  // The overlay's display affinity (0x11 = left out of screen copies), or -1 if no overlay window.
+  public static long OverlayAffinity() {
+    IntPtr h = FindWindowW(null, "ASOP Overlay");
+    if (h == IntPtr.Zero) return -1;
+    uint a; return GetWindowDisplayAffinity(h, out a) ? a : -2;
+  }
   public static List<string> ThreadNames(uint pid) {
     var names = new List<string>();
     IntPtr s = CreateToolhelp32Snapshot(4, 0);
@@ -245,6 +253,9 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $r = WaitLine 'read=3170 ' 30
   Check 'mining: reads 3,170 from the screen and matches it' ($null -ne $r -and $r -match 'match=2 \S+ Quantanium') "$r"
 
+  $aff = [Mc]::OverlayAffinity()
+  Check 'mining reader on: overlay left out of screen copies (WDA_EXCLUDEFROMCAPTURE)' ($aff -eq 0x11) "affinity $aff"
+
   $m = MeasureTree $root $Seconds
   Write-Host "Reader on, $($m.seconds) s: CPU $($m.cpu) % of one core; peak private WS $($m.ws) MB, private bytes $($m.pb) MB (whole tree, overlay up)"
   Check "mining reader on: CPU of the tree under $MaxCpu % of one core over $Seconds s" ($m.cpu -lt $MaxCpu) "$($m.cpu) % < $MaxCpu"
@@ -260,6 +271,8 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $off = WaitLine 'toggled off' 10
   $t = WaitThreads $root 0 15
   Check 'mining key off (Ctrl+Shift+M): no asop-mining thread while the game runs' ($null -ne $off -and $t -ge 0 -and -not $game.HasExited) "after $t s; game alive=$(-not $game.HasExited)"
+  $aff = [Mc]::OverlayAffinity()
+  Check 'mining reader off: overlay back in screen copies (WDA_NONE)' ($aff -eq 0) "affinity $aff"
   [void][Mc]::Keys([uint16[]]@($VK_CTRL, $VK_SHIFT, $VK_M))
   $on = WaitLine 'toggled on' 10
   $t = WaitThreads $root 1 15

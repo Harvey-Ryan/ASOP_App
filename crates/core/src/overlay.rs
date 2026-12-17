@@ -40,6 +40,13 @@ pub fn show_without_focus(hwnd: isize) -> bool {
     crate::winsys::show_overlay(hwnd)
 }
 
+/// Leave the overlay window out of screen copies while the mining reader
+/// runs (`exclude`), or put it back (Windows only).
+#[cfg(windows)]
+pub fn exclude_from_capture(hwnd: isize, exclude: bool) -> bool {
+    crate::winsys::exclude_from_capture(hwnd, exclude)
+}
+
 /// The window that has the foreground now (0 if none). Recorded when the
 /// drawer opens, to hand the foreground back when it closes (Windows only).
 #[cfg(windows)]

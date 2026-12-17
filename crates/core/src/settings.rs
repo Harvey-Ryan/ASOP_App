@@ -986,7 +986,7 @@ mod tests {
         // Set, round trip, camelCase on disk.
         let mut s = Settings::default();
         s.set_mining_enabled(true);
-        let r = Region { monitor: 1, x: 40, y: 400, w: 420, h: 140 };
+        let r = Region { monitor: 1, x: 40, y: 400, w: 420, h: 140, origin: None };
         s.set_mining_region(Some(r)).unwrap();
         st.save(&s).unwrap();
         assert_eq!(st.load(), (s.clone(), None));
