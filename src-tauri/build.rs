@@ -53,6 +53,10 @@ const COMMANDS: &[&str] = &[
     "party_answer",
     "reset_settings",
     "remove_app_data",
+    "get_overlay",
+    "set_overlay",
+    "overlay_layout",
+    "overlay_subscribe",
 ];
 
 fn main() {

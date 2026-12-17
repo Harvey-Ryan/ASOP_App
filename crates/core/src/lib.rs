@@ -12,7 +12,8 @@
 //! the player is in a party.
 //!
 //! `unsafe` is denied everywhere except `auth::credman` (Credential Manager),
-//! `winsys` (the watcher's and reader's kernel32 calls) and `toast` (one
+//! `winsys` (the watcher's and reader's kernel32 calls, and showing the
+//! overlay window without activating it) and `toast` (one
 //! registry write naming the app for Windows notifications, and the deletes
 //! that remove it again), Windows only.
 
@@ -30,6 +31,7 @@ pub mod jobs;
 pub mod modules;
 pub mod net;
 pub mod notify;
+pub mod overlay;
 pub mod party;
 pub mod presence;
 pub mod session;

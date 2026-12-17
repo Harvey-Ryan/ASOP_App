@@ -18,6 +18,17 @@
   --accent must appear, all read from ui/src/theme/themes.css; and it must
   hold more than 40 distinct colours.
 
+  The in-game overlay too (`<theme>-overlay.png`): the exe is started with
+  --demo-overlay (ui-demo only: the overlay is built as if the game ran, and
+  the demo SOS calls go through the notification hub, so the banner shows
+  what toasts show). The 'ASOP Overlay' window's rectangle is copied 3 s
+  after it appears, then again after the app has ended (what lies behind
+  it). Checked when the overlay page is part of the build
+  (ui/dist/overlay.html), with the overlay at 100 % opacity so the theme's
+  colours are drawn unblended: the theme's --surface appears (the banner
+  items are drawn, in the theme) and the bottom eighth of the window, where
+  no item is, matches what lies behind it (see-through, not a black box).
+
 .PARAMETER Exe  Path to the ui-demo exe.
 .PARAMETER Out  Folder for the PNG files.
 #>
@@ -100,6 +111,29 @@ function Stats([System.Drawing.Bitmap]$bmp, [string]$accent) {
   [pscustomobject]@{ Top = $top; Distinct = $counts.Count; Accent = $acc }
 }
 
+function Shot-Rect($r) {
+  $w = $r.Right - $r.Left; $hgt = $r.Bottom - $r.Top
+  $bmp = New-Object System.Drawing.Bitmap $w, $hgt
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+  $g.Dispose()
+  $bmp
+}
+
+# Share of pixels (every 2nd) in the bottom eighth that are the same in both pictures.
+function Same-Bottom([System.Drawing.Bitmap]$a, [System.Drawing.Bitmap]$b) {
+  $same = 0; $all = 0
+  for ($y = [int]($a.Height * 7 / 8); $y -lt $a.Height; $y += 2) {
+    for ($x = 0; $x -lt $a.Width; $x += 2) {
+      $all++
+      if ($a.GetPixel($x, $y).ToArgb() -eq $b.GetPixel($x, $y).ToArgb()) { $same++ }
+    }
+  }
+  if ($all -eq 0) { return 0 }
+  $same / $all
+}
+
+$overlayBuilt = Test-Path (Join-Path $PSScriptRoot '../../ui/dist/overlay.html')
 $views = 'home', 'events', 'jobs', 'market', 'loot', 'notices', 'settings', 'sos', 'party'
 $failed = @()
 try {
@@ -147,6 +181,42 @@ try {
       Write-Host ("saved {0} ({1}x{2}); most common #{3} (theme bg #{4} / surface #{9}), accent #{5} pixels sampled: {6}, distinct colours: {7} -> {8}" -f $file, $w, $hgt, $st.Top, $bg, $accent, $st.Accent, $st.Distinct, $(if ($ok) { 'ok' } else { 'FAIL' }), $surface)
       if (-not $ok) { $failed += "$theme/$view (picture check)" }
       Stop-App
+    }
+    # The in-game overlay, with the demo SOS calls as banner items.
+    Set-Content -Encoding utf8 -Path $settings -Value ('{"schema_version":1,"theme":"' + $theme + '","overlay":{"enabled":true,"opacity":100}}')
+    $h = [IntPtr]::Zero
+    for ($try = 1; $try -le 3 -and $h -eq [IntPtr]::Zero; $try++) {
+      Start-Sleep -Seconds 1
+      $null = Start-Process -FilePath $exePath -ArgumentList '--demo-overlay' -PassThru
+      $deadline = (Get-Date).AddSeconds(45)
+      while ($h -eq [IntPtr]::Zero -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+        $h = [Shot]::Find('ASOP Overlay')
+      }
+      if ($h -eq [IntPtr]::Zero) { Write-Host "no overlay window for $theme (try $try)"; Stop-App }
+    }
+    if ($h -eq [IntPtr]::Zero) { $failed += "$theme/overlay"; continue }
+    Start-Sleep -Seconds 3
+    $r = New-Object Shot+RECT
+    [void][Shot]::GetWindowRect($h, [ref]$r)
+    $bmp = Shot-Rect $r
+    $file = Join-Path $Out "$theme-overlay.png"
+    $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
+    Stop-App
+    Start-Sleep -Seconds 1
+    $behind = Shot-Rect $r
+    $surface = ThemeVar $theme 'surface'
+    $st = Stats $bmp $surface
+    $same = Same-Bottom $bmp $behind
+    $behind.Dispose()
+    $line = "saved {0} ({1}x{2}); surface #{3} pixels sampled: {4}; bottom eighth same as behind: {5:P0}" -f $file, $bmp.Width, $bmp.Height, $surface, $st.Accent, $same
+    $bmp.Dispose()
+    if ($overlayBuilt) {
+      $ok = ($st.Accent -gt 0) -and ($same -ge 0.9)
+      Write-Host "$line -> $(if ($ok) { 'ok' } else { 'FAIL' })"
+      if (-not $ok) { $failed += "$theme/overlay (picture check)" }
+    } else {
+      Write-Host "$line (ui/dist/overlay.html is not in this build: picture kept, not checked)"
     }
   }
 } finally {

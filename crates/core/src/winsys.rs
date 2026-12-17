@@ -23,6 +23,13 @@
 //! - `ShellExecuteW` ("open"): hand ASOP's sign-in page to the default
 //!   browser. Only [`crate::auth::open_sign_in_page`] calls it, and only for
 //!   an address [`crate::auth::is_sign_in_page`] accepts.
+//! - user32 `SetLayeredWindowAttributes`, `ShowWindow(SW_SHOWNOACTIVATE)`,
+//!   `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)`: show the in-game overlay
+//!   window without ever activating it (it must not take focus from the
+//!   game), and give its layered (click-through) style the attributes
+//!   Windows needs before it draws a layered window. Only
+//!   [`crate::overlay::show_without_focus`] calls it, with the app's own
+//!   overlay window.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -395,5 +402,32 @@ pub(crate) fn open_in_browser(url: &str) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(format!("ShellExecuteW failed ({})", r as isize)))
+    }
+}
+
+// ── The overlay window ───────────────────────────────────────────────────────
+
+/// Show `hwnd` (the app's own overlay window: layered and click-through)
+/// topmost without activating it. True if every call succeeded.
+pub(crate) fn show_overlay(hwnd: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsWindow, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
+    };
+    let h = hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: user32 checks every window handle it is given; a handle that
+    // is not a window makes these calls fail with an error, never touch
+    // memory. No pointers are passed.
+    unsafe {
+        if IsWindow(h) == 0 {
+            return false;
+        }
+        // Full alpha: the page draws its own see-through parts; without
+        // attributes Windows does not draw a layered window at all.
+        let a = SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA) != 0;
+        // The return value is the previous visibility, not success.
+        ShowWindow(h, SW_SHOWNOACTIVATE);
+        let b = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0;
+        a && b
     }
 }

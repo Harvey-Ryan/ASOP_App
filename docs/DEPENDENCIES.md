@@ -94,3 +94,13 @@ dependencies. No package is added or changes version. `unsafe` is allowed in
 one more module, `crates/core/src/toast.rs` (Windows only): the one registry
 call, with a `SAFETY:` comment. Exe size: see the Phase 1d PR (measured by the
 Windows workflow).
+
+## Phase 2a: in-game overlay shell
+
+No new crate, no new crate feature, no npm package. `windows-sys`
+(`Win32_UI_WindowsAndMessaging`, already enabled for `ShellExecuteW`'s show
+flag) now also supplies `SetLayeredWindowAttributes`, `ShowWindow`,
+`SetWindowPos` and `IsWindow` for showing the overlay without activating it
+(`crates/core/src/winsys.rs`, `show_overlay`, with a `SAFETY:` comment).
+`ui/vite.config.ts` (new) only lists every top-level page as an entry;
+`Cargo.lock` and `package-lock.json` do not change.

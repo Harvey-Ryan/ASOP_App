@@ -2,7 +2,7 @@
 is smaller than 13 px.
 
 Checks:
-1. Source (ui/index.html, ui/src/**/*.css|ts|html, except themes.css): no hex
+1. Source (every ui/*.html page, ui/src/**/*.css|ts|html, except themes.css): no hex
    colour, no rgb()/rgba()/hsl()/hsla()/hwb()/lab()/lch()/oklch()/color(),
    no named colour as a CSS value. Colours must be var(--...).
 2. Source CSS: every font-size is at least 13px (px values; em/rem/% refused
@@ -47,7 +47,7 @@ def strip_comments(text, ts):
 
 def main():
     errors = []
-    sources = [UI / "index.html"] + sorted(p for p in (UI / "src").rglob("*") if p.suffix in (".css", ".ts", ".html"))
+    sources = sorted(UI.glob("*.html")) + sorted(p for p in (UI / "src").rglob("*") if p.suffix in (".css", ".ts", ".html"))
     for p in sources:
         if p == THEMES or not p.is_file():
             continue
