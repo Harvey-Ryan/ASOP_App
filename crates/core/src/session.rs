@@ -64,7 +64,7 @@ struct Inner {
     on_status: Mutex<Vec<StatusFn>>,
     /// Runs at the start of [`Session::sign_out`], while the token still works
     /// (presence uses it to say "offline").
-    before_sign_out: Mutex<Option<BeforeSignOutFn>>,
+    before_sign_out: Mutex<Vec<BeforeSignOutFn>>,
 }
 
 /// The app's ASOP session. Cheap to clone (shared).
@@ -184,7 +184,7 @@ impl Session {
                     stream: None,
                 }),
                 on_status: Mutex::new(Vec::new()),
-                before_sign_out: Mutex::new(None),
+                before_sign_out: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -226,9 +226,9 @@ impl Session {
     }
 
     /// Run `f` at the start of every [`Session::sign_out`], while the token
-    /// still works. One hook; a second call replaces the first.
-    pub fn set_before_sign_out(&self, f: impl Fn(&Session) + Send + Sync + 'static) {
-        *self.inner.before_sign_out.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+    /// still works. Hooks run in the order they were added.
+    pub fn add_before_sign_out(&self, f: impl Fn(&Session) + Send + Sync + 'static) {
+        self.inner.before_sign_out.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::new(f));
     }
 
     /// Whether signed in.
@@ -295,9 +295,9 @@ impl Session {
     /// Sign out: stop the sign-in or stream, tell ASOP (best effort), delete
     /// the credential. Afterwards the session holds nothing.
     pub fn sign_out(&self) -> Result<(), StoreError> {
-        let hook = self.inner.before_sign_out.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(h) = hook {
-            if self.is_signed_in() {
+        let hooks = self.inner.before_sign_out.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if self.is_signed_in() {
+            for h in hooks {
                 h(self);
             }
         }
