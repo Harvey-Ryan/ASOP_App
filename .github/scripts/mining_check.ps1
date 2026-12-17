@@ -187,7 +187,7 @@ function WaitThreads([uint32]$procId, [int]$want, [int]$secs) {
   if ((MiningThreads $procId) -eq $want) { return [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
   -1
 }
-function Measure([uint32]$root, [int]$secs) {
+function MeasureTree([uint32]$root, [int]$secs) {
   $base = @{}; $last = @{}; $first = $true; $peakWs = 0.0; $peakPb = 0.0
   $sw = [Diagnostics.Stopwatch]::StartNew()
   for ($i = 0; $i -le $secs; $i++) {
@@ -245,7 +245,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $r = WaitLine 'read=3170 ' 30
   Check 'mining: reads 3,170 from the screen and matches it' ($null -ne $r -and $r -match 'match=2 \S+ Quantanium') "$r"
 
-  $m = Measure $root $Seconds
+  $m = MeasureTree $root $Seconds
   Write-Host "Reader on, $($m.seconds) s: CPU $($m.cpu) % of one core; peak private WS $($m.ws) MB, private bytes $($m.pb) MB (whole tree, overlay up)"
   Check "mining reader on: CPU of the tree under $MaxCpu % of one core over $Seconds s" ($m.cpu -lt $MaxCpu) "$($m.cpu) % < $MaxCpu"
   Check 'mining reader on: peak private WS' ($m.ws -le $MaxMb) "$($m.ws) MB <= $MaxMb (overlay_in_game)"
@@ -279,7 +279,7 @@ finally {
   Get-Process -Name 'asop-player' -ErrorAction SilentlyContinue | ForEach-Object { & taskkill.exe /PID $_.Id /T /F | Out-Null }
   Start-Sleep -Seconds 1
   Write-Host "App stderr: $(Get-Content -Raw -ErrorAction SilentlyContinue $errFile)"
-  Write-Host "OCR languages: $(try { [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null; ([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | ForEach-Object { $_.LanguageTag }) -join ', ' } catch { 'unknown' })"
+  Write-Host "Windows user languages (OCR uses these, else en-US): $(try { (Get-WinUserLanguageList | ForEach-Object { $_.LanguageTag }) -join ', ' } catch { 'unknown' })"
   if ($null -ne $backup) { Set-Content -Encoding utf8 -NoNewline -Path $settings -Value $backup } else { Remove-Item -ErrorAction SilentlyContinue $settings }
 }
 if ($failed.Count) { throw "mining check failed: $($failed -join ', ')" }
