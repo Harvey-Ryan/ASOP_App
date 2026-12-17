@@ -214,8 +214,6 @@ pub enum Area {
     Market,
     /// Loot sessions and picks.
     Loot,
-    /// Roles.
-    Roles,
     /// Org notices.
     Notices,
     /// SOS help calls from org mates, and "on my way" to the player's own
@@ -231,12 +229,11 @@ pub enum Area {
 
 impl Area {
     /// Every area, in the order the UI lists them.
-    pub const ALL: [Area; 9] = [
+    pub const ALL: [Area; 8] = [
         Area::Events,
         Area::Jobs,
         Area::Market,
         Area::Loot,
-        Area::Roles,
         Area::Notices,
         Area::Sos,
         Area::Party,
@@ -250,7 +247,6 @@ impl Area {
             Self::Jobs => "jobs",
             Self::Market => "market",
             Self::Loot => "loot",
-            Self::Roles => "roles",
             Self::Notices => "notices",
             Self::Sos => "sos",
             Self::Party => "party",
@@ -277,8 +273,6 @@ pub struct Alerts {
     pub market: bool,
     /// Loot.
     pub loot: bool,
-    /// Roles.
-    pub roles: bool,
     /// Org notices.
     pub notices: bool,
     /// SOS calls (on by default; works with every other switch off).
@@ -291,7 +285,7 @@ pub struct Alerts {
 
 impl Default for Alerts {
     fn default() -> Self {
-        Self { events: true, jobs: false, market: false, loot: false, roles: false, notices: true, sos: true, party: true, allies: true }
+        Self { events: true, jobs: false, market: false, loot: false, notices: true, sos: true, party: true, allies: true }
     }
 }
 
@@ -303,7 +297,6 @@ impl Alerts {
             Area::Jobs => self.jobs,
             Area::Market => self.market,
             Area::Loot => self.loot,
-            Area::Roles => self.roles,
             Area::Notices => self.notices,
             Area::Sos => self.sos,
             Area::Party => self.party,
@@ -318,7 +311,6 @@ impl Alerts {
             Area::Jobs => &mut self.jobs,
             Area::Market => &mut self.market,
             Area::Loot => &mut self.loot,
-            Area::Roles => &mut self.roles,
             Area::Notices => &mut self.notices,
             Area::Sos => &mut self.sos,
             Area::Party => &mut self.party,
@@ -819,6 +811,12 @@ mod tests {
             [Area::Events, Area::Notices, Area::Sos, Area::Party, Area::Allies],
             "defaults: events, org notices, SOS, party and allies' SOS on, the rest off"
         );
+        // A file from before the Roles switch was removed still loads; the
+        // old key is dropped on the next save.
+        fs::write(st.path(), r#"{"schema_version":1,"alerts":{"roles":true,"loot":true}}"#).unwrap();
+        let (s, rec) = st.load();
+        assert_eq!(rec, None);
+        assert!(s.alerts.loot && s.alerts.events);
         // A partial alerts object keeps defaults for the missing areas.
         fs::write(st.path(), r#"{"schema_version":1,"alerts":{"loot":true,"events":false}}"#).unwrap();
         let (s, _) = st.load();
@@ -833,7 +831,7 @@ mod tests {
         st.save(&s).unwrap();
         assert_eq!(st.load(), (s.clone(), None));
         let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(st.path()).unwrap()).unwrap();
-        assert_eq!(v["alerts"], serde_json::json!({"events":false,"jobs":true,"market":true,"loot":true,"roles":true,"notices":false,"sos":false,"party":false,"allies":false}));
+        assert_eq!(v["alerts"], serde_json::json!({"events":false,"jobs":true,"market":true,"loot":true,"notices":false,"sos":false,"party":false,"allies":false}));
         // Bad ids refused, and reset on load.
         for bad in ["", "../x", "a/b", "a b", "a%2f", &"a".repeat(65)] {
             assert!(matches!(s.clone().set_selected_guild(Some(bad)), Err(SettingsError::BadId)), "{bad:?}");

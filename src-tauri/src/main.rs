@@ -451,7 +451,7 @@ fn get_alerts(settings: State<'_, AppSettings>) -> UiResult<Alerts> {
 }
 
 /// Switch one area's alerts on or off (`area`: events, jobs, market, loot,
-/// roles, notices, sos, party, allies). Returns every switch.
+/// notices, sos, party, allies). Returns every switch.
 #[tauri::command]
 fn set_alert(area: String, on: bool, settings: State<'_, AppSettings>, live: State<'_, LiveCell>) -> UiResult<Alerts> {
     let a = Area::parse(&area).ok_or_else(UiError::invalid)?;
