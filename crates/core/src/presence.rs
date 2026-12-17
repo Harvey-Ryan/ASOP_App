@@ -239,7 +239,7 @@ impl Presence {
             }
         });
         let weak = Arc::downgrade(&p.inner);
-        session.set_before_sign_out(move |_| {
+        session.add_before_sign_out(move |_| {
             if let Some(i) = weak.upgrade() {
                 Presence { inner: i }.offline_before_sign_out();
             }

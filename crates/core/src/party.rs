@@ -126,6 +126,18 @@ impl Party {
                     }
                 }
             });
+            // Signing out leaves the party first (the token still works), so
+            // mates don't see a member who has gone. Only while in a party:
+            // the heartbeat runs exactly then.
+            let weak = Arc::downgrade(&p.inner);
+            s.add_before_sign_out(move |session| {
+                let Some(i) = weak.upgrade() else { return };
+                let party = Party { inner: i };
+                if party.beating() {
+                    party.stop();
+                    let _ = session.call(|c, t| c.party_leave(t));
+                }
+            });
         }
         p
     }
@@ -508,6 +520,35 @@ pub(crate) mod tests {
         let n = beats_in(&mock);
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(beats_in(&mock), n);
+    }
+
+    fn leaves_in(mock: &MockServer) -> usize {
+        mock.requests().iter().filter(|r| r.starts_with("POST /api/desktop/party/leave ")).count()
+    }
+
+    #[test]
+    fn sign_out_leaves_the_party_only_when_in_one() {
+        // In a party: sign-out sends one leave, before the token is revoked.
+        let (mock, s) = signed_in(vec![]);
+        mock.set_fallback(Reply::json(200, &env(&state(true, 5000))));
+        let p = Party::new(Some(s.clone()), || false, |_| {}, fast());
+        p.sync(&ps(&state(true, 5000)));
+        assert!(p.beating());
+        s.sign_out().unwrap();
+        assert_eq!(leaves_in(&mock), 1, "one leave on sign-out");
+        let reqs = mock.requests();
+        let leave = reqs.iter().position(|r| r.starts_with("POST /api/desktop/party/leave ")).unwrap();
+        if let Some(revoke) = reqs.iter().position(|r| r.starts_with("POST /api/desktop/sign-out ")) {
+            assert!(leave < revoke, "leave goes before the sign-out call");
+        }
+        assert_eq!(p.live_threads(), 0);
+
+        // Not in a party: sign-out sends no leave.
+        let (mock, s) = signed_in(vec![]);
+        mock.set_fallback(Reply::json(200, &env(&state(false, 5000))));
+        let _p = Party::new(Some(s.clone()), || false, |_| {}, fast());
+        s.sign_out().unwrap();
+        assert_eq!(leaves_in(&mock), 0, "no party, no leave");
     }
 
     #[test]
