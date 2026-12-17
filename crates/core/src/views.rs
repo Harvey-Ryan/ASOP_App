@@ -1246,7 +1246,7 @@ mod tests {
         assert!(all.events.len() >= v.events.len());
         let other = events_view(serde_json::from_str::<Envelope<EventsTab>>(&ex("events.json")).unwrap().data, &Filter::new(Some("nope"), None));
         assert!(other.events.is_empty());
-        assert_eq!(calls(&mock), ["GET /api/desktop/events HTTP/1.1", "GET /api/desktop/events HTTP/1.1"]);
+        assert_eq!(calls(&mock), ["GET /api/desktop/events?days=14 HTTP/1.1", "GET /api/desktop/events?days=14 HTTP/1.1"]);
         assert!(mock.requests().iter().skip(1).all(|r| r.contains(&format!("Bearer {FAKE}"))), "token sent to ASOP");
     }
 
