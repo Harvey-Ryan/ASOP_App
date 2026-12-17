@@ -87,6 +87,8 @@ use asop_core::party::{Party, PartyConfig, PartyPanel};
 use asop_core::sos::{HelpPanel, LiveSource, Sos, SosConfig, SosDraft};
 use asop_core::auth::{self, SignInPrompt};
 use asop_core::cleanup;
+use asop_core::eventclock::EventClock;
+use asop_core::stream::NoticeKind;
 use asop_core::game::{self, Places, Timing};
 use asop_core::presence::{GameServices, PresenceConfig, PresenceStatus};
 use asop_core::session::{AuthStatus, Session};
@@ -226,6 +228,8 @@ struct AppSettings {
 struct Live {
     sos: Arc<Sos>,
     hub: Arc<Hub>,
+    /// "Event starting" timer (none in the CI demo build).
+    clock: Option<EventClock>,
 }
 
 /// Late-bound [`Live`] for callbacks made before it exists (stream notices,
@@ -238,6 +242,14 @@ fn run_fetches(cell: &LiveCell, fetches: Vec<Fetch>) {
     for f in fetches {
         let (hub, sos) = (l.hub.clone(), l.sos.clone());
         tauri::async_runtime::spawn_blocking(move || hub.run(f, &sos));
+    }
+}
+
+/// Re-read the player's events and re-arm the "event starting" timer, on
+/// Tauri's blocking pool (one HTTP call).
+fn refresh_clock(cell: &LiveCell) {
+    if let Some(clock) = cell.get().and_then(|l| l.clock.clone()) {
+        tauri::async_runtime::spawn_blocking(move || clock.refresh());
     }
 }
 
@@ -418,13 +430,17 @@ fn get_alerts(settings: State<'_, AppSettings>) -> UiResult<Alerts> {
 /// Switch one area's alerts on or off (`area`: events, jobs, market, loot,
 /// roles, notices, sos, party, allies). Returns every switch.
 #[tauri::command]
-fn set_alert(area: String, on: bool, settings: State<'_, AppSettings>) -> UiResult<Alerts> {
+fn set_alert(area: String, on: bool, settings: State<'_, AppSettings>, live: State<'_, LiveCell>) -> UiResult<Alerts> {
     let a = Area::parse(&area).ok_or_else(UiError::invalid)?;
-    save_settings(&settings, |s| {
+    let saved = save_settings(&settings, |s| {
         s.alerts.set(a, on);
         Ok(())
     })
-    .map(|s| s.alerts)
+    .map(|s| s.alerts)?;
+    if a == Area::Events {
+        refresh_clock(&live);
+    }
+    Ok(saved)
 }
 
 // ── In-game overlay ─────────────────────────────────────────────────────────
@@ -1028,6 +1044,9 @@ fn main() {
                 if let Some(l) = to_hub.get() {
                     run_fetches(&to_hub, l.hub.wanted(notice));
                 }
+                if notice.kinds.is_empty() || notice.kinds.contains(&NoticeKind::Events) {
+                    refresh_clock(&to_hub);
+                }
             });
             if let Err(e) = session.restore() {
                 eprintln!("stored sign-in unavailable: {e}");
@@ -1105,7 +1124,20 @@ fn main() {
             let game = services.clone();
             let sos = Arc::new(Sos::new(live_src, move || game.presence().status().game, party, Some(&session), SosConfig::default()));
             app.manage(sos.clone());
-            let _ = cell.set(Live { sos: sos.clone(), hub: hub.clone() });
+            // "Event starting": one timer, only while a yes sign-up is ahead
+            // and Events alerts are on (see eventclock.rs).
+            #[cfg(not(feature = "ui-demo"))]
+            let clock = {
+                let (switches, due) = (shared.clone(), cell.clone());
+                Some(EventClock::for_session(
+                    &session,
+                    move || switches.lock().map(|s| s.alerts.events).unwrap_or(false),
+                    move || run_fetches(&due, vec![Fetch::Alerts]),
+                ))
+            };
+            #[cfg(feature = "ui-demo")]
+            let clock: Option<EventClock> = None;
+            let _ = cell.set(Live { sos: sos.clone(), hub: hub.clone(), clock });
             app.manage(cell.clone());
             // Signed in (now or later): one party fetch, so a party joined
             // before an app restart gets its heartbeat back. Signed out:
@@ -1118,9 +1150,11 @@ fn main() {
                 } else if let Some(l) = on_auth.get() {
                     l.hub.clear();
                 }
+                refresh_clock(&on_auth); // signed out: stops it
             });
             if session.is_signed_in() {
                 run_fetches(&cell, vec![Fetch::Party]);
+                refresh_clock(&cell);
             }
             #[cfg(all(windows, feature = "ui-demo"))]
             demo_toast_check(&toasts, &cell);

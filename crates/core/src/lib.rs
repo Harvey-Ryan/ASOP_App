@@ -24,6 +24,7 @@ pub mod asop;
 pub mod auth;
 pub mod cleanup;
 pub mod contract;
+pub mod eventclock;
 pub mod game;
 pub mod gamelog;
 pub mod jobs;
