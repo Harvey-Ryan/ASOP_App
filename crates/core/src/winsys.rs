@@ -30,6 +30,12 @@
 //!   Windows needs before it draws a layered window. Only
 //!   [`crate::overlay::show_without_focus`] calls it, with the app's own
 //!   overlay window.
+//! - user32 `GetForegroundWindow` / `SetForegroundWindow`: the overlay
+//!   drawer records which window had the foreground when it opens (the
+//!   game), takes the foreground so the player can click and press Escape,
+//!   and hands it back when it closes. Opening and closing the drawer
+//!   re-apply the window's styles, so [`crate::overlay::show_without_focus`]
+//!   runs again after each (layered attributes, shown without activation).
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -430,4 +436,20 @@ pub(crate) fn show_overlay(hwnd: isize) -> bool {
         let b = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0;
         a && b
     }
+}
+
+/// The foreground window (0 if none).
+pub(crate) fn foreground() -> isize {
+    // SAFETY: no arguments; returns a window handle or null.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize }
+}
+
+/// Bring `hwnd` to the foreground, if it is still a window. Windows lets a
+/// process do this only when it may (it just received the hotkey, or owns
+/// the foreground); otherwise it fails and nothing changes.
+pub(crate) fn set_foreground(hwnd: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+    let h = hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: user32 checks the handle; a stale one fails, never touches memory.
+    unsafe { hwnd != 0 && IsWindow(h) != 0 && SetForegroundWindow(h) != 0 }
 }

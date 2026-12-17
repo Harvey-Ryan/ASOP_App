@@ -104,3 +104,18 @@ flag) now also supplies `SetLayeredWindowAttributes`, `ShowWindow`,
 (`crates/core/src/winsys.rs`, `show_overlay`, with a `SAFETY:` comment).
 `ui/vite.config.ts` (new) only lists every top-level page as an entry;
 `Cargo.lock` and `package-lock.json` do not change.
+
+## Phase 2b: in-game hotkeys and the drawer (`crates/core`)
+
+No new crate, npm package, host or process. `windows-sys` (=0.61.2, already a
+direct dependency) gets one more binding module: `Win32_UI_Input_KeyboardAndMouse`
+(`RegisterHotKey`, `UnregisterHotKey`, `MOD_NOREPEAT`). The hotkey thread's
+message calls (`PeekMessageW`, `GetMessageW`, `PostThreadMessageW`) and the
+drawer's foreground calls (`GetForegroundWindow`, `SetForegroundWindow`) come
+from `Win32_UI_WindowsAndMessaging`, already enabled; `GetCurrentThreadId`
+from `Win32_System_Threading`, already enabled. `Cargo.lock` does not change.
+The actionmaps.xml clash check is a small bounded scanner in
+`crates/core/src/actionmaps.rs`, not an XML crate.
+
+`unsafe` is allowed in one more Windows-only module,
+`crates/core/src/hotkey_win.rs` (each call with a `SAFETY:` note).

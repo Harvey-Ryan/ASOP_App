@@ -9,17 +9,21 @@
 //! ([`presence::GameServices`]): one watcher thread while an install folder
 //! is known, plus one Game.log reader and one presence thread only while the
 //! game runs; and the party's ([`party`]): one heartbeat thread only while
-//! the player is in a party.
+//! the player is in a party; and the hotkeys' ([`hotkeys`]): one thread
+//! only while the game runs with the overlay on.
 //!
 //! `unsafe` is denied everywhere except `auth::credman` (Credential Manager),
 //! `winsys` (the watcher's and reader's kernel32 calls, and showing the
-//! overlay window without activating it) and `toast` (one
+//! overlay window without activating it, the drawer's foreground hand-back),
+//! `hotkey_win` (`RegisterHotKey` and the hotkey thread's message queue) and
+//! `toast` (one
 //! registry write naming the app for Windows notifications, and the deletes
 //! that remove it again), Windows only.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod actionmaps;
 pub mod asop;
 pub mod auth;
 pub mod cleanup;
@@ -27,6 +31,7 @@ pub mod contract;
 pub mod eventclock;
 pub mod game;
 pub mod gamelog;
+pub mod hotkeys;
 pub mod jobs;
 pub mod modules;
 pub mod net;
@@ -48,6 +53,9 @@ mod winsys;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod toast;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod hotkey_win;
 
 #[cfg(test)]
 mod contract_check;

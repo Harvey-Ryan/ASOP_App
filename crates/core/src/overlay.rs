@@ -18,7 +18,7 @@
 //!   drops each item after [`BANNER_SECONDS`].
 
 use crate::notify::{short, Sink, Toast};
-use crate::settings::{Area, OverlaySettings};
+use crate::settings::{Area, HotkeySettings, OverlaySettings};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +38,20 @@ pub const BANNER_SECONDS: u32 = 10;
 #[cfg(windows)]
 pub fn show_without_focus(hwnd: isize) -> bool {
     crate::winsys::show_overlay(hwnd)
+}
+
+/// The window that has the foreground now (0 if none). Recorded when the
+/// drawer opens, to hand the foreground back when it closes (Windows only).
+#[cfg(windows)]
+pub fn foreground_window() -> isize {
+    crate::winsys::foreground()
+}
+
+/// Give the foreground to `hwnd` (the overlay when the drawer opens, the
+/// game's window when it closes). True if Windows did (Windows only).
+#[cfg(windows)]
+pub fn set_foreground(hwnd: isize) -> bool {
+    crate::winsys::set_foreground(hwnd)
 }
 
 /// Whether the overlay window should exist: the game runs and the switch is on.
@@ -91,6 +105,17 @@ pub fn place(o: &OverlaySettings, m: &MonitorArea) -> Rect {
     let y = i64::from(m.y) + dy.clamp(0, mh - h);
     let fit = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     Rect { x: fit(x), y: fit(y), width: w as u32, height: h as u32 }
+}
+
+/// Smallest drawer, in logical pixels: the banner grows to at least this
+/// while the drawer is open.
+pub const DRAWER_SIZE: (u32, u32) = (720, 540);
+
+/// Where the overlay goes while the drawer is open: the banner's place, at
+/// least [`DRAWER_SIZE`], clamped onto the monitor like [`place`].
+pub fn place_drawer(o: &OverlaySettings, m: &MonitorArea) -> Rect {
+    let grown = OverlaySettings { width: o.width.max(DRAWER_SIZE.0), height: o.height.max(DRAWER_SIZE.1), ..*o };
+    place(&grown, m)
 }
 
 /// Which of `count` monitors to use: the stored index if it still exists,
@@ -159,14 +184,21 @@ pub struct Layout {
     pub opacity: u8,
     /// Seconds an item stays.
     pub seconds: u32,
+    /// The drawer key, for the page's hints (`Ctrl+Shift+O`).
+    pub drawer_key: String,
+    /// The SOS key, for the page's hints.
+    pub sos_key: String,
 }
 
 impl Layout {
     /// The layout for these settings.
-    pub fn of(theme: &str, o: &OverlaySettings) -> Self {
-        Self { theme: theme.to_owned(), opacity: o.opacity, seconds: BANNER_SECONDS }
+    pub fn of(theme: &str, o: &OverlaySettings, keys: &HotkeySettings) -> Self {
+        Self { theme: theme.to_owned(), opacity: o.opacity, seconds: BANNER_SECONDS, drawer_key: keys.drawer.clone(), sos_key: keys.sos.clone() }
     }
 }
+
+/// How long the page shows the "SOS armed" line (the confirm window).
+pub const SOS_ARMED_SECONDS: u32 = crate::hotkeys::SOS_CONFIRM.as_secs() as u32;
 
 /// What the app pushes to the overlay page (over a Tauri channel the page
 /// opens; nothing goes to the main window).
@@ -182,6 +214,21 @@ pub enum OverlayPush {
     Layout {
         /// The new look.
         layout: Layout,
+    },
+    /// The drawer opened (the window now takes the mouse) or closed.
+    Drawer {
+        /// Open.
+        open: bool,
+    },
+    /// What the SOS key did: `armed`, `sending`, `sent` or `failed`, with
+    /// a line to show for `seconds`. Never an id, game server or name.
+    Sos {
+        /// The state.
+        state: &'static str,
+        /// The line to show.
+        text: String,
+        /// How long to show it.
+        seconds: u32,
     },
 }
 
@@ -306,6 +353,20 @@ mod tests {
     }
 
     #[test]
+    fn the_drawer_grows_the_banner_and_stays_on_its_monitor() {
+        let d = OverlaySettings::default();
+        // Default banner: grown to the drawer size, still centred, same top.
+        assert_eq!(place_drawer(&d, &FHD), Rect { x: (1920 - 720) / 2, y: 24, width: 720, height: 540 });
+        // A banner already bigger keeps its size.
+        let big = OverlaySettings { width: 1000, height: 700, ..d };
+        assert_eq!(place_drawer(&big, &FHD), place(&big, &FHD));
+        // Near the bottom-right corner of a small monitor at 150 %: pulled back on.
+        let small = MonitorArea { x: 0, y: 0, width: 1280, height: 720, scale: 1.5 };
+        let r = place_drawer(&OverlaySettings { x: Some(5000), y: 5000, ..d }, &small);
+        assert_eq!(r, Rect { x: 1280 - 1080, y: 0, width: 1080, height: 720 });
+    }
+
+    #[test]
     fn monitor_falls_back_to_the_primary_one() {
         assert_eq!(pick_monitor(Some(1), 2, Some(0)), Some(1));
         assert_eq!(pick_monitor(Some(2), 2, Some(1)), Some(1), "unplugged: primary");
@@ -348,7 +409,7 @@ mod tests {
             .iter()
             .filter_map(|p| match p {
                 OverlayPush::Banner { banner } => Some(banner.title.clone()),
-                OverlayPush::Layout { .. } => None,
+                _ => None,
             })
             .collect()
     }
@@ -426,7 +487,13 @@ mod tests {
         let t = Toast { tag: "x".into(), area: Area::Events, title: "t".repeat(300), body: "b".repeat(300), open: "events", on_my_way: None };
         let b = banner(&t);
         assert_eq!((b.title.chars().count(), b.body.chars().count(), b.urgent), (121, 201, false));
-        let l = Layout::of("toad", &OverlaySettings { opacity: 55, ..OverlaySettings::default() });
-        assert_eq!(serde_json::to_value(OverlayPush::Layout { layout: l }).unwrap(), serde_json::json!({"type":"layout","layout":{"theme":"toad","opacity":55,"seconds":BANNER_SECONDS}}));
+        let l = Layout::of("toad", &OverlaySettings { opacity: 55, ..OverlaySettings::default() }, &HotkeySettings::default());
+        assert_eq!(
+            serde_json::to_value(OverlayPush::Layout { layout: l }).unwrap(),
+            serde_json::json!({"type":"layout","layout":{"theme":"toad","opacity":55,"seconds":BANNER_SECONDS,"drawerKey":"Ctrl+Shift+O","sosKey":"Ctrl+Shift+S"}})
+        );
+        assert_eq!(serde_json::to_value(OverlayPush::Drawer { open: true }).unwrap(), serde_json::json!({"type":"drawer","open":true}));
+        let sos = OverlayPush::Sos { state: "armed", text: crate::hotkeys::sos_armed_text("Ctrl+Shift+S"), seconds: SOS_ARMED_SECONDS };
+        assert_eq!(serde_json::to_value(sos).unwrap(), serde_json::json!({"type":"sos","state":"armed","text":"Press Ctrl+Shift+S again within 3 s to send.","seconds":3}));
     }
 }

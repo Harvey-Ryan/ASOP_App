@@ -22,7 +22,8 @@ rustls = { version = "=0.23.49", default-features = false, features = ["ring", "
 # Manager, the app's name for notifications (Registry), and for the game watcher / Game.log reader: events and process
 # waits (Threading), directory watch (FileSystem, IO), process list (ToolHelp),
 # and opening ASOP's sign-in page in the default browser (Shell: ShellExecuteW,
-# whose show flag lives in WindowsAndMessaging).
+# whose show flag lives in WindowsAndMessaging), and the in-game hotkeys
+# (Input_KeyboardAndMouse: RegisterHotKey / UnregisterHotKey only).
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -32,6 +33,7 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_IO",
     "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

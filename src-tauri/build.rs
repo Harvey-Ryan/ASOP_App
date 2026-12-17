@@ -57,6 +57,9 @@ const COMMANDS: &[&str] = &[
     "set_overlay",
     "overlay_layout",
     "overlay_subscribe",
+    "get_hotkeys",
+    "set_hotkey",
+    "overlay_drawer_close",
 ];
 
 fn main() {

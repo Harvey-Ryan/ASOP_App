@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "Main window: read and set the UI theme; ASOP sign-in status, start (also opens ASOP's own sign-in page in the default browser, from Rust) and sign-out; presence settings (read, show as offline); ASOP views: server list and selection, events (sign up, withdraw, waitlist), jobs (take, leave), trades, loot (pick), roles, org notices, players in game (names only), alert switches (incl. SOS, party, allies), SOS (read; prepare a confirm token; send only with it; update, cancel, on my way) and party (read, create, join, leave, end, private/open, member lead/squad/take out, answer invites), reset settings to defaults, remove the app's data from this PC (only with the confirm word), the in-game overlay's switch and layout (read, set), and one update channel. No core plugins, no shell, fs or http.",
+  "description": "Main window: read and set the UI theme; ASOP sign-in status, start (also opens ASOP's own sign-in page in the default browser, from Rust) and sign-out; presence settings (read, show as offline); ASOP views: server list and selection, events (sign up, withdraw, waitlist), jobs (take, leave), trades, loot (pick), roles, org notices, players in game (names only), alert switches (incl. SOS, party, allies), SOS (read; prepare a confirm token; send only with it; update, cancel, on my way) and party (read, create, join, leave, end, private/open, member lead/squad/take out, answer invites), reset settings to defaults, remove the app's data from this PC (only with the confirm word), the in-game overlay's switch and layout (read, set), the in-game hotkeys (read; set, refused when it clashes with the game's own key bindings), and one update channel. No core plugins, no shell, fs or http.",
   "local": true,
   "windows": [
     "main"
@@ -50,6 +50,8 @@
     "allow-reset-settings",
     "allow-remove-app-data",
     "allow-get-overlay",
-    "allow-set-overlay"
+    "allow-set-overlay",
+    "allow-get-hotkeys",
+    "allow-set-hotkey"
   ]
 }

@@ -45,7 +45,8 @@ subscribe to core services. A module that is switched off holds nothing.
 ## Footprint rules
 
 - Main window web view is **destroyed** on close-to-tray, recreated on open.
-- Overlay window exists only between game start and game exit.
+- Overlay window exists only between game start and game exit; so does the
+  hotkey thread.
 - No polling while the game is closed. Everything waits on OS events.
 - Heavy work runs in a child process (`jobs`) and exits when done.
 - Telemetry stream opens only while a screen, an SOS call or a party needs it.
@@ -178,7 +179,8 @@ subscribe to core services. A module that is switched off holds nothing.
   tokens, shards, in-game names or vitals). The sink is open only while an
   overlay page listens on its ONE channel (`overlay_subscribe`) and is
   closed when the window is destroyed; nothing goes to the main window.
-- IPC: `capabilities/overlay.json` gives the overlay window only
+- IPC (Phase 2a; Phase 2b adds the drawer's commands, see below):
+  `capabilities/overlay.json` gave the overlay window only
   `overlay_layout` (theme, opacity, seconds) and `overlay_subscribe`; both
   also refuse any other window in Rust. No sign-in, settings writes, reset,
   removal, views, SOS or party. The main window reads and sets the overlay
@@ -191,6 +193,73 @@ subscribe to core services. A module that is switched off holds nothing.
   after the game exits the window and WebView2 are gone and the tray is
   back under its budget. `screenshots.ps1` pictures the overlay
   (`--demo-overlay`, ui-demo only) and checks it is drawn and see-through.
+
+## In-game hotkeys and the drawer (Phase 2b)
+
+- `crates/core/src/hotkeys.rs` (portable) and `hotkey_win.rs` (Windows,
+  `unsafe` with `SAFETY:` notes). Two bindings in settings (`hotkeys`,
+  schema 1 with defaults): **Ctrl+Shift+O** opens/closes the drawer,
+  **Ctrl+Shift+S** is the SOS key. A binding is one key (A-Z, 0-9, F1-F24)
+  with at least one of Ctrl/Alt/Shift/Win; Shift alone with a letter or digit
+  is refused (it would eat capital letters in the game's chat); the two must
+  differ. Bad values are reset on load, refused on save.
+- **The hotkey thread** (`asop-hotkeys`, ONE): exists only while the game
+  runs AND the overlay is on (the same rule as the overlay window,
+  `overlay::wanted`). Started from the game watcher's start event, stopped
+  on its stop event, when the overlay switch goes off, on reset/removal and
+  on Quit (`UnregisterHotKey` for every id, `WM_QUIT`, join). It calls
+  `RegisterHotKey(NULL, ..., MOD_NOREPEAT)`, so `WM_HOTKEY` arrives on its
+  own message queue (no window or window class needed), and blocks in
+  `GetMessageW`: no polling, no timer. A binding change, or the drawer
+  opening/closing (Escape is registered only while the drawer is open), is
+  a private thread message that makes it register again. A combination
+  another app holds fails to register: Settings says "in use by another
+  app"; nothing crashes and the other key still works.
+- **Clash check with the game** (`crates/core/src/actionmaps.rs`): the
+  player's own `<channel>\user\client\0\Profiles\default\actionmaps.xml`,
+  read-only, at most 2 MB, scanned by a bounded attribute scanner (no XML
+  crate) for `<rebind input="kb1_...">` under `<action name>`. Saving a
+  binding the game uses (any channel folder) is refused with the game's
+  action name; at game start a clashing binding (running channel) is not
+  registered and Settings shows the clash. The game's DEFAULT bindings live
+  in Data.p4k, not in that file, so they are not checked; Settings says so.
+- **The drawer**: the drawer key (or the page's Close button,
+  `overlay_drawer_close`) toggles the overlay between banner-only
+  (click-through, never activated) and drawer-open: the window grows to at
+  least 720 x 540 logical px (`overlay::place_drawer`, clamped onto its
+  monitor), takes the mouse (`set_ignore_cursor_events(false)`) and may take
+  the focus (focusable, `SetForegroundWindow`) so the player can click.
+  **Focus rule:** the window that had the foreground when the drawer opened
+  (the game) is recorded; on close the window is made click-through and
+  unfocusable again, its layered attributes are set again, and the
+  foreground goes back to that window only if the overlay still has it
+  (never taken from a window the player switched to). Escape (registered
+  only while open) or the drawer key closes it.
+- **SOS key** (`hotkeys::SosArm`, clock passed in): the first press arms it
+  and the banner says "Press <binding> again within 3 s to send"; a second
+  press within 3 s sends through the same two steps as the window
+  (`Sos::prepare`, then `Sos::send` with its token): kind plain, system,
+  place and game server from the Game.log, never the in-game name (the
+  window's box starts unticked and is not saved). An open call is updated
+  by ASOP ("again"). No second press: it lapses silently (no timer). Presses
+  during a send are ignored. Sending by click from the overlay is not
+  possible.
+- **Overlay IPC** (`capabilities/overlay.json`): `overlay_layout`,
+  `overlay_subscribe`, `overlay_drawer_close` (overlay-only commands: they
+  also refuse any window not labelled `overlay` in Rust), and, shared with
+  the main window through the capability lists only: `events_list`,
+  `event_rsvp`, `event_unrsvp`, `loot_list`, `trades_list`, `jobs_list`,
+  `sos_status`, `sos_on_my_way`, `party_status`, `party_answer`. Never
+  sign-in/out, settings writes, reset or removal, SOS send/update/cancel,
+  waitlists, jobs or loot picks, or party leader actions. The main window
+  reads and sets the bindings (`get_hotkeys`, `set_hotkey`).
+- Proof: `measure_footprint.ps1` (thread exists only in game with the
+  overlay on and is gone after the game exits; Ctrl+Shift+O by `SendInput`
+  takes the window out of click-through and back; foreground handed back;
+  Escape closes; memory with the drawer open within `overlay_in_game`;
+  after exit within the tray budget), `hotkey_check.ps1` (ui-demo: SOS
+  armed, sent, lapsed; signals on stderr only under `feature = "ui-demo"`),
+  `screenshots.ps1` (drawer pictures).
 
 ## Reset and clean removal
 

@@ -16,6 +16,7 @@
 //!
 //! No secrets ever go in here; the sign-in token lives in Credential Manager.
 
+use crate::hotkeys::{Binding, BindingError, HotkeyAction};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;
@@ -57,6 +58,72 @@ pub struct Settings {
     /// schema 1 with defaults (on, top-centre banner on the primary
     /// monitor), so older files load.
     pub overlay: OverlaySettings,
+    /// The in-game hotkeys (drawer, SOS). Added in schema 1 with defaults
+    /// (`Ctrl+Shift+O`, `Ctrl+Shift+S`), so older files load.
+    pub hotkeys: HotkeySettings,
+}
+
+/// The in-game hotkeys, as canonical binding text (`Ctrl+Shift+O`, see
+/// [`crate::hotkeys::Binding`]). Each must parse and the two must differ.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HotkeySettings {
+    /// Open or close the overlay drawer.
+    pub drawer: String,
+    /// Arm, then send, an SOS.
+    pub sos: String,
+}
+
+impl Default for HotkeySettings {
+    fn default() -> Self {
+        Self { drawer: crate::hotkeys::DEFAULT_DRAWER.to_owned(), sos: crate::hotkeys::DEFAULT_SOS.to_owned() }
+    }
+}
+
+impl HotkeySettings {
+    /// Both bindings parse and differ.
+    pub fn is_valid(&self) -> bool {
+        match (Binding::parse(&self.drawer), Binding::parse(&self.sos)) {
+            (Ok(d), Ok(s)) => d != s,
+            _ => false,
+        }
+    }
+
+    /// The binding text for a bindable action (`Close` has none).
+    pub fn get(&self, a: HotkeyAction) -> Option<&str> {
+        match a {
+            HotkeyAction::Drawer => Some(&self.drawer),
+            HotkeyAction::Sos => Some(&self.sos),
+            HotkeyAction::Close => None,
+        }
+    }
+
+    /// The parsed binding for a bindable action.
+    pub fn binding(&self, a: HotkeyAction) -> Option<Binding> {
+        self.get(a).and_then(|s| Binding::parse(s).ok())
+    }
+
+    /// Load-time repair: canonical text, an unreadable binding back to its
+    /// default, both back to defaults if they are the same. True if a value
+    /// was reset (canonicalising alone is not a reset).
+    fn repair(&mut self) -> bool {
+        let d = Self::default();
+        let mut reset = false;
+        for (slot, def) in [(&mut self.drawer, d.drawer.clone()), (&mut self.sos, d.sos.clone())] {
+            match crate::hotkeys::canonical(slot) {
+                Some(c) => *slot = c,
+                None => {
+                    *slot = def;
+                    reset = true;
+                }
+            }
+        }
+        if !self.is_valid() {
+            *self = d;
+            reset = true;
+        }
+        reset
+    }
 }
 
 /// Narrowest / widest overlay, in logical pixels (before clamping to the monitor).
@@ -257,6 +324,7 @@ impl Default for Settings {
             selected_guild: None,
             alerts: Alerts::default(),
             overlay: OverlaySettings::default(),
+            hotkeys: HotkeySettings::default(),
         }
     }
 }
@@ -298,6 +366,23 @@ impl Settings {
         Ok(())
     }
 
+    /// Set one hotkey (`Drawer` or `Sos`). Refused if it does not parse, or
+    /// is the other one's binding; stored as canonical text.
+    pub fn set_hotkey(&mut self, a: HotkeyAction, text: &str) -> Result<Binding, SettingsError> {
+        let b = Binding::parse(text).map_err(SettingsError::BadHotkey)?;
+        let mut next = self.hotkeys.clone();
+        match a {
+            HotkeyAction::Drawer => next.drawer = b.to_string(),
+            HotkeyAction::Sos => next.sos = b.to_string(),
+            HotkeyAction::Close => return Err(SettingsError::BadHotkey(BindingError::Malformed)),
+        }
+        if !next.is_valid() {
+            return Err(SettingsError::SameHotkey);
+        }
+        self.hotkeys = next;
+        Ok(b)
+    }
+
     /// Set or clear the manual game path. Bad paths are refused.
     pub fn set_game_path(&mut self, p: Option<&str>) -> Result<(), SettingsError> {
         match p {
@@ -336,6 +421,10 @@ pub enum SettingsError {
     BadId,
     /// An overlay value is out of range.
     BadOverlay,
+    /// A hotkey binding is not acceptable.
+    BadHotkey(BindingError),
+    /// The two hotkeys would be the same.
+    SameHotkey,
 }
 
 impl fmt::Display for SettingsError {
@@ -346,6 +435,8 @@ impl fmt::Display for SettingsError {
             Self::BadGamePath => f.write_str("game folder must be a full path"),
             Self::BadId => f.write_str("invalid server id"),
             Self::BadOverlay => f.write_str("overlay value out of range"),
+            Self::BadHotkey(e) => write!(f, "{e}"),
+            Self::SameHotkey => f.write_str("The drawer and SOS keys must differ."),
         }
     }
 }
@@ -433,6 +524,9 @@ impl SettingsStore {
             s.overlay = OverlaySettings { enabled: s.overlay.enabled, ..OverlaySettings::default() };
             reset = true;
         }
+        if s.hotkeys.repair() {
+            reset = true;
+        }
         (s, reset.then_some(Recovery::ValuesReset))
     }
 
@@ -473,6 +567,9 @@ impl SettingsStore {
         }
         if !settings.overlay.is_valid() {
             return Err(SettingsError::BadOverlay);
+        }
+        if !settings.hotkeys.is_valid() {
+            return Err(SettingsError::SameHotkey);
         }
         fs::create_dir_all(&self.dir)?;
         let mut doc = settings.clone();
@@ -769,6 +866,55 @@ mod tests {
     }
 
     #[test]
+    fn hotkeys_defaults_migration_and_rules() {
+        let (_d, st) = store();
+        // Older files (no hotkeys block) load with the defaults.
+        fs::write(st.path(), r#"{"schema_version":1,"theme":"rsi"}"#).unwrap();
+        let (s, rec) = st.load();
+        assert_eq!(rec, None);
+        assert_eq!((s.hotkeys.drawer.as_str(), s.hotkeys.sos.as_str()), ("Ctrl+Shift+O", "Ctrl+Shift+S"));
+        // A partial block keeps the default for the other one; text is made canonical quietly.
+        fs::write(st.path(), r#"{"schema_version":1,"hotkeys":{"sos":"alt + f9"}}"#).unwrap();
+        let (s, rec) = st.load();
+        assert_eq!(rec, None);
+        assert_eq!((s.hotkeys.drawer.as_str(), s.hotkeys.sos.as_str()), ("Ctrl+Shift+O", "Alt+F9"));
+        // Set, round trip, camelCase on disk.
+        let mut s = Settings::default();
+        assert_eq!(s.set_hotkey(HotkeyAction::Drawer, "shift+ctrl+d").unwrap().to_string(), "Ctrl+Shift+D");
+        s.set_hotkey(HotkeyAction::Sos, "Ctrl+Alt+F12").unwrap();
+        st.save(&s).unwrap();
+        assert_eq!(st.load(), (s.clone(), None));
+        let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(st.path()).unwrap()).unwrap();
+        assert_eq!(v["hotkeys"], serde_json::json!({"drawer":"Ctrl+Shift+D","sos":"Ctrl+Alt+F12"}));
+        // Refused: unparsable, Shift-only letters, the other's binding, Escape's slot; unchanged after.
+        for (a, bad) in [(HotkeyAction::Drawer, "O"), (HotkeyAction::Sos, "Shift+S"), (HotkeyAction::Sos, "Ctrl+Shift+D"), (HotkeyAction::Drawer, "ctrl+alt+F12"), (HotkeyAction::Close, "Ctrl+X")] {
+            let mut c = s.clone();
+            assert!(c.set_hotkey(a, bad).is_err(), "{bad}");
+            assert_eq!(c, s, "unchanged after {bad}");
+        }
+        let same = Settings { hotkeys: HotkeySettings { drawer: "Ctrl+K".into(), sos: "ctrl+k".into() }, ..Settings::default() };
+        assert!(matches!(st.save(&same), Err(SettingsError::SameHotkey)));
+        // On load: a bad one goes back to its default, the same pair back to both defaults.
+        for (doc, drawer, sos) in [
+            (r#"{"schema_version":1,"hotkeys":{"drawer":"Ctrl+Space","sos":"Alt+F9"}}"#, "Ctrl+Shift+O", "Alt+F9"),
+            (r#"{"schema_version":1,"hotkeys":{"drawer":"Alt+F9","sos":"Alt+F9"}}"#, "Ctrl+Shift+O", "Ctrl+Shift+S"),
+            (r#"{"schema_version":1,"hotkeys":{"drawer":"","sos":"Shift+S"}}"#, "Ctrl+Shift+O", "Ctrl+Shift+S"),
+            (r#"{"schema_version":1,"hotkeys":{"drawer":"Ctrl+Shift+S","sos":"x"}}"#, "Ctrl+Shift+O", "Ctrl+Shift+S"),
+        ] {
+            fs::write(st.path(), doc).unwrap();
+            let (l, rec) = st.load();
+            assert_eq!(rec, Some(Recovery::ValuesReset), "{doc}");
+            assert_eq!((l.hotkeys.drawer.as_str(), l.hotkeys.sos.as_str()), (drawer, sos), "{doc}");
+            assert!(l.hotkeys.is_valid());
+        }
+        // Wrong types are corrupt, like any other field.
+        fs::write(st.path(), r#"{"schema_version":1,"hotkeys":{"drawer":5}}"#).unwrap();
+        assert_eq!(st.load(), (Settings::default(), Some(Recovery::Corrupt)));
+        assert_eq!(HotkeySettings::default().binding(HotkeyAction::Close), None);
+        assert_eq!(HotkeySettings::default().binding(HotkeyAction::Sos).map(|b| b.to_string()).as_deref(), Some("Ctrl+Shift+S"));
+    }
+
+    #[test]
     fn reset_restores_defaults_and_removes_only_its_own_leftovers() {
         let (d, st) = store();
         let mut s = Settings::default();
@@ -778,6 +924,7 @@ mod tests {
         s.alerts.set(Area::Sos, false);
         s.overlay.enabled = false;
         s.overlay.opacity = 40;
+        s.set_hotkey(HotkeyAction::Sos, "Alt+F9").unwrap();
         st.save(&s).unwrap();
         for f in ["settings.json.corrupt", "settings.json.tmp", "settings.json.v0.bak", "settings.json.v99.bak"] {
             fs::write(d.0.join(f), "x").unwrap();
