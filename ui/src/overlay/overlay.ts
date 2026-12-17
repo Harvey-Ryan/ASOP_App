@@ -8,11 +8,14 @@ import "../theme/themes.css";
 import "./overlay.css";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { OVERLAY_FALLBACK, THEMES, applyTheme, type ThemeId } from "../theme/themes";
+import { initDrawer, setDrawerHint, setDrawerOpen } from "./drawer";
 
 interface Layout {
   theme: string;
   opacity: number;
   seconds: number;
+  drawerKey: string;
+  sosKey: string;
 }
 interface Banner {
   area: string;
@@ -20,7 +23,11 @@ interface Banner {
   body: string;
   urgent: boolean;
 }
-type OverlayPush = { type: "banner"; banner: Banner } | { type: "layout"; layout: Layout };
+type OverlayPush =
+  | { type: "banner"; banner: Banner }
+  | { type: "layout"; layout: Layout }
+  | { type: "drawer"; open: boolean }
+  | { type: "sos"; state: "armed" | "sending" | "sent" | "failed"; text: string; seconds: number };
 
 /** Most items shown at once (the oldest goes first). */
 const MAX_ITEMS = 3;
@@ -35,9 +42,18 @@ function applyLayout(l: Layout): void {
   const pct = Math.min(100, Math.max(30, Math.round(l.opacity)));
   document.documentElement.style.setProperty("--overlay-alpha", String(pct / 100));
   seconds = Math.min(60, Math.max(3, Math.round(l.seconds)));
+  setDrawerHint(l.sosKey);
 }
 
-function show(b: Banner): void {
+/** The SOS key's state: one urgent line, replaced by the next one. */
+let sosItem: HTMLLIElement | null = null;
+function showSos(state: string, text: string, secs: number): void {
+  sosItem?.remove();
+  const titles: Record<string, string> = { armed: "SOS armed", sending: "SOS", sent: "SOS sent", failed: "SOS not sent" };
+  sosItem = show({ area: "sos", title: titles[state] ?? "SOS", body: text, urgent: true }, Math.min(60, Math.max(1, Math.round(secs))));
+}
+
+function show(b: Banner, secs = seconds): HTMLLIElement {
   const item = document.createElement("li");
   item.className = b.urgent ? "item item-urgent" : "item";
   const title = document.createElement("p");
@@ -49,10 +65,12 @@ function show(b: Banner): void {
   item.append(title, body);
   list.append(item);
   while (list.children.length > MAX_ITEMS) list.firstElementChild?.remove();
-  window.setTimeout(() => item.remove(), seconds * 1000);
+  window.setTimeout(() => item.remove(), secs * 1000);
+  return item;
 }
 
 async function start(): Promise<void> {
+  initDrawer();
   try {
     applyLayout(await invoke<Layout>("overlay_layout"));
   } catch {
@@ -62,6 +80,8 @@ async function start(): Promise<void> {
   ch.onmessage = (p) => {
     if (p.type === "banner") show(p.banner);
     else if (p.type === "layout") applyLayout(p.layout);
+    else if (p.type === "drawer") setDrawerOpen(p.open);
+    else if (p.type === "sos") showSos(p.state, p.text, p.seconds);
   };
   await invoke("overlay_subscribe", { onPush: ch }).catch(() => undefined);
 }

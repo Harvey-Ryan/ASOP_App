@@ -794,3 +794,16 @@ p {
     grid-template-columns: 1fr;
   }
 }
+
+/* Settings -> Hotkeys: the binding, as keys. */
+.hotkey-keys {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 8px;
+  font-family: Consolas, monospace;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}

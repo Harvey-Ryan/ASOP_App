@@ -4,7 +4,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 export interface UiError {
-  code: "signedOut" | "scope" | "off" | "busy" | "refused" | "network" | "invalid" | "failed" | "app";
+  code: "signedOut" | "scope" | "off" | "busy" | "refused" | "network" | "invalid" | "failed" | "app" | "clash" | "same";
   message: string;
 }
 
@@ -410,6 +410,24 @@ export interface OverlayView {
 }
 export const getOverlay = () => call<OverlayView>("get_overlay");
 export const setOverlay = (overlay: OverlaySettings) => call<OverlayView>("set_overlay", { overlay });
+
+// ── In-game hotkeys ──────────────────────────────────────────────────────────
+
+export interface HotkeyItem {
+  id: "drawer" | "sos";
+  label: string;
+  binding: string;
+  /** off: the game is not running (keys exist only in game with the overlay on). */
+  state: "off" | "on" | "inUse" | "clash";
+  problem: string | null;
+}
+export interface HotkeysView {
+  items: HotkeyItem[];
+  note: string;
+}
+export const getHotkeys = () => call<HotkeysView>("get_hotkeys");
+/** Refused with code "clash" (the game uses it), "same" or "invalid". */
+export const setHotkey = (which: "drawer" | "sos", binding: string) => call<HotkeysView>("set_hotkey", { which, binding });
 
 // ── Reset and removal ────────────────────────────────────────────────────────
 
