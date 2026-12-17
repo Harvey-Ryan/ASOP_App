@@ -1,6 +1,6 @@
 //! The ONE notification hub: every area's alerts go through here to a
-//! [`Sink`] (Windows toasts in the app, [`crate::toast`]; the overlay banner
-//! later).
+//! [`Sink`]: Windows toasts in the app ([`crate::toast`]) and, through
+//! [`Fanout`], the in-game overlay's banner ([`crate::overlay::BannerSink`]).
 //!
 //! Driven by the alert stream, never by polling: a stream notice says which
 //! kinds changed (`events`, `loot`, `help`, `party`); [`Hub::wanted`] turns
@@ -46,6 +46,18 @@ pub struct Toast {
 pub trait Sink: Send + Sync {
     /// Show one toast.
     fn show(&self, t: &Toast);
+}
+
+/// Several sinks as one: every toast goes to each, in order (toasts, then
+/// the overlay banner).
+pub struct Fanout(pub Vec<Arc<dyn Sink>>);
+
+impl Sink for Fanout {
+    fn show(&self, t: &Toast) {
+        for s in &self.0 {
+            s.show(t);
+        }
+    }
 }
 
 /// A fetch the hub can make.
@@ -97,7 +109,8 @@ pub fn xml_escape(s: &str) -> String {
     out
 }
 
-fn short(s: &str, n: usize) -> String {
+/// `s` cut to `n` characters, with an ellipsis if it was longer.
+pub(crate) fn short(s: &str, n: usize) -> String {
     let mut t: String = s.chars().take(n).collect();
     if s.chars().count() > n {
         t.push('…');

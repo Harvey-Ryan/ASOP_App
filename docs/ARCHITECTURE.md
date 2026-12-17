@@ -140,6 +140,50 @@ subscribe to core services. A module that is switched off holds nothing.
   crate; one HKCU value names the app (`ASOP.Player`). A click opens the
   window on the area's view; "On my way" answers the call.
 
+## In-game overlay (Phase 2a)
+
+- ONE second web view window, label `overlay`, title "ASOP Overlay", page
+  `ui/overlay.html` (its own minimal bundle, no framework). It exists only
+  while the game runs AND Settings -> overlay is on (`overlay::wanted`):
+  built on the game watcher's own start event (`GameServices::add_game_listener`,
+  told after the Game.log reader and presence) and destroyed on its stop
+  event, or at once when the switch goes off. No polling, no timer in Rust;
+  the only timer is the page's banner expiry (10 s, `BANNER_SECONDS`).
+  If it cannot be built, that is logged to stderr and the app carries on.
+- It never takes focus or clicks: no frame, see-through, always on top, not
+  in the taskbar, unfocusable (`WS_EX_NOACTIVATE`), click-through
+  (`set_ignore_cursor_events`: `WS_EX_TRANSPARENT` + `WS_EX_LAYERED`).
+  Built hidden (as the main window), then shown by
+  `overlay::show_without_focus` (`winsys`: `SetLayeredWindowAttributes`
+  at full alpha, without which Windows does not draw a layered window,
+  `ShowWindow(SW_SHOWNOACTIVATE)`, `SetWindowPos(HWND_TOPMOST,
+  SWP_NOACTIVATE)`); Tauri's own `show()` may activate a window.
+- Layout (`settings.overlay`, schema 1 with defaults: on, primary monitor,
+  centred, 24 px from the top, 560 x 180, 90 % opacity): logical pixels on a
+  monitor by index; `overlay::place` scales by the monitor's DPI and clamps
+  the window onto it; a monitor that is gone falls back to the primary one.
+  Out-of-range values are refused on save and reset on load.
+- Banner: every toast the notification hub shows (already filtered by the
+  per-area switches) also goes to the overlay through `notify::Fanout` and
+  `overlay::BannerSink`, as area, title and body only (`overlay::Banner`):
+  never the dedupe tag or an SOS call id, so the toast rules hold (no ids,
+  tokens, shards, in-game names or vitals). The sink is open only while an
+  overlay page listens on its ONE channel (`overlay_subscribe`) and is
+  closed when the window is destroyed; nothing goes to the main window.
+- IPC: `capabilities/overlay.json` gives the overlay window only
+  `overlay_layout` (theme, opacity, seconds) and `overlay_subscribe`; both
+  also refuse any other window in Rust. No sign-in, settings writes, reset,
+  removal, views, SOS or party. The main window reads and sets the overlay
+  (`get_overlay`, `set_overlay`); `main.json` still names only `main`.
+  Light themes are swapped for Toad Uplink by the page.
+- Proof (`.github/scripts/measure_footprint.ps1`): with the switch off, the
+  fake game brings no overlay window and no WebView2; with it on, the
+  window appears, is topmost, click-through, drawn, never activated, never
+  in the foreground, the tree stays under `overlay_in_game` (150 MB), and
+  after the game exits the window and WebView2 are gone and the tray is
+  back under its budget. `screenshots.ps1` pictures the overlay
+  (`--demo-overlay`, ui-demo only) and checks it is drawn and see-through.
+
 ## Reset and clean removal
 
 - Settings -> **Reset to defaults** (`reset_settings`): every setting back to

@@ -46,6 +46,29 @@
                   asop-gamelog / asop-presence thread is left and
                   asop-game-watch is still there. Then sample 60 s, held to
                   the idle budget.
+                  Phases 1-3 run with the in-game overlay switched OFF in
+                  settings.json ("overlay": {"enabled": false}), so 'in game'
+                  measures the game services alone; it also checks that no
+                  'ASOP Overlay' window and no WebView2 process appear.
+    4. overlay    The app is restarted with the overlay switched ON (the
+                  default). A stand-in game window (a WinForms form in a
+                  separate PowerShell process) is opened and, if Windows
+                  lets the script, brought to the foreground. Then:
+       closed     15 s idle: no 'ASOP Overlay' window, no WebView2 process.
+       start      The fake game starts. WAIT (timeout 45 s) until the app's
+                  'ASOP Overlay' window is shown (visible, not cloaked, with
+                  an area). Assert it is topmost (WS_EX_TOPMOST),
+                  click-through (WS_EX_TRANSPARENT + WS_EX_LAYERED, with
+                  layered attributes set and alpha > 0, i.e. drawn),
+                  never activated (WS_EX_NOACTIVATE), and that the
+                  foreground window never belongs to the app's tree (checked
+                  each second for 10 s; if the stand-in was in the
+                  foreground, it still is).
+       up         Sample 60 s: private WS and private bytes <=
+                  budget.overlay_in_game.private_working_set_mb_max (150 MB).
+       exit       The fake game is killed. WAIT (timeout 30 s) until the
+                  overlay window and every WebView2 process are gone; from
+                  15 s after the kill, sample 60 s held to the idle budget.
 
   Metrics (each summed over the tree, sampled every 1 s):
     private working set  PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize
@@ -153,7 +176,28 @@ public static class Fp {
   }
 
   public class Proc { public uint Pid; public uint Parent; public string Name; public uint Threads; }
-  public class Win { public long Hwnd; public uint Pid; public string Class; public string Title; public bool Visible; public bool Cloaked; public int Width; public int Height; public string ExStyle; public bool Layered; public bool LayeredDrawn; public bool UserVisible; }
+  public class Win { public long Hwnd; public uint Pid; public string Class; public string Title; public bool Visible; public bool Cloaked; public int Width; public int Height; public string ExStyle; public int Ex; public int Alpha; public bool Layered; public bool LayeredDrawn; public bool UserVisible; }
+
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  // The foreground window and its process id (0, 0 if none).
+  public static long[] Foreground() {
+    IntPtr h = GetForegroundWindow();
+    uint pid = 0;
+    if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid);
+    return new long[] { h.ToInt64(), pid };
+  }
+  // A visible top-level window of any process with this exact title (0 if none).
+  public static long FindTitle(string title) {
+    long found = 0;
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var t = new StringBuilder(256); GetWindowTextW(h, t, 256);
+      if (t.ToString() == title) { found = h.ToInt64(); return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
 
   public static List<Proc> All() {
     var list = new List<Proc>();
@@ -208,6 +252,7 @@ public static class Fp {
                         Cloaked = cloaked != 0, Width = r.R - r.L, Height = r.B - r.T };
       int ex = GetWindowLongW(h, -20); // GWL_EXSTYLE
       w.ExStyle = "0x" + ex.ToString("X8");
+      w.Ex = ex;
       w.Layered = (ex & 0x00080000) != 0; // WS_EX_LAYERED
       // A layered window is only drawn once it has layered attributes (or an
       // UpdateLayeredWindow bitmap, which this check cannot see). Message-only
@@ -216,6 +261,7 @@ public static class Fp {
       uint key = 0, flags = 0; byte alpha = 0;
       bool attrs = w.Layered && GetLayeredWindowAttributes(h, out key, out alpha, out flags);
       w.LayeredDrawn = !w.Layered || (attrs && !(((flags & 2) != 0) && alpha == 0));
+      w.Alpha = attrs && (flags & 2) != 0 ? alpha : -1;
       // What a user could see: shown, drawn, not cloaked by DWM, and with an area.
       w.UserVisible = w.Visible && w.LayeredDrawn && !w.Cloaked && w.Width > 0 && w.Height > 0;
       res.Add(w);
@@ -330,7 +376,8 @@ Copy-Item (Join-Path $env:SystemRoot 'System32\PING.EXE') $fakeExe
 $fakeLog = Join-Path $fakeLive 'Game.log'
 $settingsDir = Join-Path $env:APPDATA 'com.asop.player'
 New-Item -ItemType Directory -Force $settingsDir | Out-Null
-[ordered]@{ schema_version = 1; theme = 'toad'; game_path = $fakeRoot; show_as_offline = $false } | ConvertTo-Json |
+# Phases 1-3: the in-game overlay switched off (phase 4 switches it on).
+[ordered]@{ schema_version = 1; theme = 'toad'; game_path = $fakeRoot; show_as_offline = $false; overlay = [ordered]@{ enabled = $false } } | ConvertTo-Json |
   Set-Content -Encoding utf8 (Join-Path $settingsDir 'settings.json')
 Write-Host "Fake game folder: $fakeRoot (manual game path in settings.json)"
 $game = $null
@@ -338,6 +385,17 @@ $writer = $null
 $gameThreadNames = @('asop-gamelog', 'asop-presence')
 
 function Names([uint32]$procId) { @([Fp]::ThreadNames($procId)) }
+
+$overlayTitle = 'ASOP Overlay'
+$ob = $budgetDoc.overlay_in_game
+$overlayMb = [double]$ob.private_working_set_mb_max
+$standIn = $null
+# Every top-level window of the tree titled 'ASOP Overlay' (shown or not).
+function OverlayWindows([uint32]$procId) {
+  $pids = [System.Collections.Generic.HashSet[uint32]]::new()
+  foreach ($p in [Fp]::Tree($procId)) { [void]$pids.Add($p.Pid) }
+  @([Fp]::Windows($pids) | Where-Object { $_.Title -eq $overlayTitle })
+}
 
 $appStderr = Join-Path ([IO.Path]::GetTempPath()) 'asop-player-stderr.txt'
 $app = Start-Process -FilePath $exePath -PassThru -RedirectStandardError $appStderr
@@ -496,6 +554,9 @@ try {
   Check 'in game: peak private WS' ($inGame.peak_private_ws_mb -le $GameMbMax) "$($inGame.peak_private_ws_mb) MB (avg $($inGame.avg_private_ws_mb)) <= $GameMbMax"
   Check 'in game: peak private bytes' ($inGame.peak_private_bytes_mb -le $GameMbMax) "$($inGame.peak_private_bytes_mb) MB (avg $($inGame.avg_private_bytes_mb)) <= $GameMbMax"
   Check 'in game: CPU' ($inGame.cpu_percent_one_core -le $GameCpuMax) "$($inGame.cpu_percent_one_core) % <= $GameCpuMax"
+  $offWins = @(OverlayWindows $root)
+  Check 'overlay off: no overlay window in game' ($offWins.Count -eq 0) "$($offWins.Count) '$overlayTitle' window(s) after $seconds s in game"
+  Check 'overlay off: no WebView2 in game' ($inGame.tree.webview2 -eq 0) "$($inGame.tree.webview2) msedgewebview2.exe in tree"
   $g.lines_written = (Receive-Job -Wait $writer | Select-Object -Last 1)
   Remove-Job $writer -Force
   $writer = $null
@@ -522,6 +583,100 @@ try {
   Check 'after game exit: peak private WS' ($afterGame.peak_private_ws_mb -le $maxMb) "$($afterGame.peak_private_ws_mb) MB (avg $($afterGame.avg_private_ws_mb)) <= $maxMb"
   Check 'after game exit: peak private bytes' ($afterGame.peak_private_bytes_mb -le $maxMb) "$($afterGame.peak_private_bytes_mb) MB (avg $($afterGame.avg_private_bytes_mb)) <= $maxMb"
   Check 'after game exit: CPU' ($afterGame.cpu_percent_one_core -le $maxCpu) "$($afterGame.cpu_percent_one_core) % <= $maxCpu"
+
+  # ---- Phase 4: in-game overlay switched on -------------------------------
+  Write-Host "==== Overlay (switch on) ===="
+  $o = [ordered]@{ budget_private_working_set_mb_max = $overlayMb }
+  $result.overlay = $o
+  foreach ($p in [Fp]::Tree($root)) { Stop-Process -Id $p.Pid -Force -ErrorAction SilentlyContinue }
+  $app.WaitForExit(20000) | Out-Null
+  Start-Sleep -Seconds 2
+  [ordered]@{ schema_version = 1; theme = 'toad'; game_path = $fakeRoot; show_as_offline = $false; overlay = [ordered]@{ enabled = $true } } | ConvertTo-Json |
+    Set-Content -Encoding utf8 (Join-Path $settingsDir 'settings.json')
+  $app = Start-Process -FilePath $exePath -PassThru -RedirectStandardError $appStderr
+  $root = [uint32]$app.Id
+  Start-Sleep -Seconds 15
+  if ($app.HasExited) { throw "app exited early with code $($app.ExitCode)" }
+  $closedWins = @(OverlayWindows $root)
+  $closedTree = TreeInfo $root
+  Check 'overlay on, game closed: no overlay window' ($closedWins.Count -eq 0) "$($closedWins.Count) '$overlayTitle' window(s)"
+  Check 'overlay on, game closed: no WebView2' ($closedTree.webview2 -eq 0) "$($closedTree.webview2) msedgewebview2.exe in tree"
+
+  # A stand-in for the game's window, in its own process (not in the app's tree).
+  $standInTitle = 'ASOP CI stand-in game window'
+  $formScript = "Add-Type -AssemblyName System.Windows.Forms; `$f = New-Object Windows.Forms.Form; `$f.Text = '$standInTitle'; `$f.Width = 900; `$f.Height = 600; `$f.StartPosition = 'CenterScreen'; `$f.Add_Shown({ `$f.Activate() }); [Windows.Forms.Application]::Run(`$f)"
+  $standIn = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-Command', $formScript -PassThru
+  $standInHwnd = 0
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  while ($standInHwnd -eq 0 -and $sw.Elapsed.TotalSeconds -lt 30) { Start-Sleep -Milliseconds 250; $standInHwnd = [Fp]::FindTitle($standInTitle) }
+  if ($standInHwnd -ne 0) { [void][Fp]::SetForegroundWindow([IntPtr]$standInHwnd); Start-Sleep -Milliseconds 500 }
+  $fgBefore = [Fp]::Foreground()
+  $o.stand_in_foreground = ($standInHwnd -ne 0 -and $fgBefore[0] -eq $standInHwnd)
+  Write-Host "Stand-in game window: hwnd $standInHwnd; in the foreground before the game starts: $($o.stand_in_foreground)"
+
+  $game = Start-Process -FilePath $fakeExe -ArgumentList '-n', '900', '127.0.0.1' -PassThru -WindowStyle Hidden
+  Set-Content -Encoding utf8 -Path $fakeLog -Value '<2026-12-15T20:00:00.000Z> Log started on fake game'
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $ow = $null
+  $appFg = 0
+  while ($sw.Elapsed.TotalSeconds -lt 45) {
+    $fg = [Fp]::Foreground()
+    if ($fg[1] -ne 0 -and @([Fp]::Tree($root) | Where-Object { $_.Pid -eq $fg[1] }).Count -gt 0) { $appFg++ }
+    $ow = @(OverlayWindows $root | Where-Object { $_.Visible -and -not $_.Cloaked -and $_.Width -gt 0 -and $_.Height -gt 0 }) | Select-Object -First 1
+    if ($ow) { break }
+    Start-Sleep -Milliseconds 250
+  }
+  $o.appear_seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+  [void](UserWindows $root 'overlay up')
+  Check 'overlay: appears when the game starts' ($null -ne $ow) "after $($o.appear_seconds) s (timeout 45 s)"
+  if (-not $ow) { throw "no '$overlayTitle' window; stderr: $(Get-Content -Raw $appStderr -ErrorAction SilentlyContinue)" }
+  $o.window = $ow | Select-Object Class, Title, Width, Height, ExStyle, Alpha, Layered, LayeredDrawn, UserVisible
+  Check 'overlay: topmost (WS_EX_TOPMOST)' (($ow.Ex -band 0x00000008) -ne 0) "exstyle $($ow.ExStyle)"
+  Check 'overlay: click-through (WS_EX_TRANSPARENT + WS_EX_LAYERED)' ((($ow.Ex -band 0x00000020) -ne 0) -and (($ow.Ex -band 0x00080000) -ne 0)) "exstyle $($ow.ExStyle)"
+  Check 'overlay: never activated (WS_EX_NOACTIVATE)' (($ow.Ex -band 0x08000000) -ne 0) "exstyle $($ow.ExStyle)"
+  Check 'overlay: drawn (layered attributes set, alpha > 0)' ($ow.LayeredDrawn -and $ow.UserVisible) "alpha $($ow.Alpha), $($ow.Width)x$($ow.Height)"
+  for ($i = 0; $i -lt 10; $i++) {
+    $fg = [Fp]::Foreground()
+    if ($fg[1] -ne 0 -and @([Fp]::Tree($root) | Where-Object { $_.Pid -eq $fg[1] }).Count -gt 0) { $appFg++ }
+    Start-Sleep -Seconds 1
+  }
+  $fgAfter = [Fp]::Foreground()
+  $o.foreground_owned_by_app_samples = $appFg
+  Check 'overlay: never takes the foreground' ($appFg -eq 0) "$appFg sample(s) with an app window in the foreground"
+  if ($o.stand_in_foreground) {
+    Check 'overlay: the game window keeps the foreground' ($fgAfter[0] -eq $standInHwnd) "foreground hwnd $($fgAfter[0]) (stand-in $standInHwnd)"
+  } else {
+    Write-Host "Stand-in could not be brought to the foreground by the script; foreground before $($fgBefore[0]) (pid $($fgBefore[1])), after $($fgAfter[0]) (pid $($fgAfter[1]))"
+  }
+
+  $up = Measure-Tree $root $seconds 'overlay_in_game'
+  $up.tree = TreeInfo $root
+  $o.up = $up
+  Check 'overlay up: peak private WS' ($up.peak_private_ws_mb -le $overlayMb) "$($up.peak_private_ws_mb) MB (avg $($up.avg_private_ws_mb)) <= $overlayMb (overlay_in_game)"
+  Check 'overlay up: peak private bytes' ($up.peak_private_bytes_mb -le $overlayMb) "$($up.peak_private_bytes_mb) MB (avg $($up.avg_private_bytes_mb)) <= $overlayMb (overlay_in_game)"
+  Check 'overlay up: WebView2 running' ($up.tree.webview2 -gt 0) "$($up.tree.webview2) msedgewebview2.exe in tree"
+
+  Stop-Process -Id $game.Id -Force
+  $game.WaitForExit()
+  $killClock = [System.Diagnostics.Stopwatch]::StartNew()
+  $gone = $false
+  while ($killClock.Elapsed.TotalSeconds -lt 30) {
+    $nWin = @(OverlayWindows $root).Count
+    $nWv = @([Fp]::Tree($root) | Where-Object { $_.Name -ieq 'msedgewebview2.exe' }).Count
+    if ($nWin -eq 0 -and $nWv -eq 0) { $gone = $true; break }
+    Start-Sleep -Milliseconds 250
+  }
+  $o.gone_seconds = [Math]::Round($killClock.Elapsed.TotalSeconds, 1)
+  if ($app.HasExited) { throw "app exited when the overlay closed (code $($app.ExitCode))" }
+  Check 'overlay: window and WebView2 gone after the game exits' $gone "after $($o.gone_seconds) s (timeout 30 s)"
+  while ($killClock.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 100 }
+  $afterOverlay = Measure-Tree $root $seconds 'after_overlay'
+  $afterOverlay.tree = TreeInfo $root
+  $o.after = $afterOverlay
+  Check 'after overlay: peak private WS' ($afterOverlay.peak_private_ws_mb -le $maxMb) "$($afterOverlay.peak_private_ws_mb) MB (avg $($afterOverlay.avg_private_ws_mb)) <= $maxMb"
+  Check 'after overlay: peak private bytes' ($afterOverlay.peak_private_bytes_mb -le $maxMb) "$($afterOverlay.peak_private_bytes_mb) MB (avg $($afterOverlay.avg_private_bytes_mb)) <= $maxMb"
+  Check 'after overlay: CPU' ($afterOverlay.cpu_percent_one_core -le $maxCpu) "$($afterOverlay.cpu_percent_one_core) % <= $maxCpu"
+  Write-Host "App stderr (overlay run): $(Get-Content -Raw $appStderr -ErrorAction SilentlyContinue)"
 }
 catch {
   Check 'measurement ran' $false $_.Exception.Message
@@ -529,6 +684,7 @@ catch {
 finally {
   if ($writer) { Remove-Job $writer -Force -ErrorAction SilentlyContinue }
   if ($game -and -not $game.HasExited) { Stop-Process -Id $game.Id -Force -ErrorAction SilentlyContinue }
+  if ($standIn -and -not $standIn.HasExited) { Stop-Process -Id $standIn.Id -Force -ErrorAction SilentlyContinue }
   foreach ($p in [Fp]::Tree($root)) { Stop-Process -Id $p.Pid -Force -ErrorAction SilentlyContinue }
 }
 
@@ -554,6 +710,7 @@ if ($env:GITHUB_STEP_SUMMARY) {
   if ($r.Contains('idle')) { $rows.Add($r.idle) }
   if ($r.Contains('cycles')) { foreach ($cy in $r.cycles) { foreach ($k in 'open', 'after_close') { if ($cy.Contains($k)) { $rows.Add($cy[$k]) } } } }
   if ($r.Contains('game')) { foreach ($k in 'in_game', 'after_exit') { if ($r.game.Contains($k)) { $rows.Add($r.game[$k]) } } }
+  if ($r.Contains('overlay')) { foreach ($k in 'up', 'after') { if ($r.overlay.Contains($k)) { $rows.Add($r.overlay[$k]) } } }
   foreach ($p in $rows) {
     $md.Add("| $($p.label) | $($p.peak_private_ws_mb) | $($p.avg_private_ws_mb) | $($p.peak_private_bytes_mb) | $($p.avg_private_bytes_mb) | $($p.cpu_percent_one_core) | $($p.max_processes) | $($p.tree.webview2) |")
   }
@@ -562,7 +719,7 @@ if ($env:GITHUB_STEP_SUMMARY) {
   $md.Add('|---|---|---|')
   foreach ($c in $checks) { $md.Add("| $($c.name) | $(if ($c.ok) { 'PASS' } else { '**FAIL**' }) | $($c.detail) |") }
   $md.Add('')
-  $md.Add("Overall: **$(if ($r.pass) { 'PASS' } else { 'FAIL' })**. Exe size $($r.exe_size_mb) MB. $($r.cycles_planned) open/close cycles. The 'open_N' rows are 3 s samples with the window up and are not held to the tray budget. 'in_game' (fake game, Game.log growing 50 lines/s) is held to CPU <= $GameCpuMax % and <= $GameMbMax MB; 'after_game_exit' to the tray budget.")
+  $md.Add("Overall: **$(if ($r.pass) { 'PASS' } else { 'FAIL' })**. Exe size $($r.exe_size_mb) MB. $($r.cycles_planned) open/close cycles. The 'open_N' rows are 3 s samples with the window up and are not held to the tray budget. 'in_game' (fake game, Game.log growing 50 lines/s, overlay switched off) is held to CPU <= $GameCpuMax % and <= $GameMbMax MB; 'after_game_exit' to the tray budget. 'overlay_in_game' (overlay switched on, window up) is held to <= $overlayMb MB (``overlay_in_game``); 'after_overlay' to the tray budget.")
   $md -join "`n" | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 }
 

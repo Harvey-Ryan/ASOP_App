@@ -1,0 +1,12 @@
+{
+  "identifier": "overlay",
+  "description": "In-game overlay window (exists only while the game runs and the overlay switch is on): read its own look (theme, banner opacity, seconds an item stays) and open one channel for banner items (area, title and body of the toasts the hub shows; no ids) and look changes. Nothing else: no sign-in, no settings writes, no reset or removal, no ASOP views, no SOS or party calls, no core plugins, no shell, fs or http.",
+  "local": true,
+  "windows": [
+    "overlay"
+  ],
+  "permissions": [
+    "allow-overlay-layout",
+    "allow-overlay-subscribe"
+  ]
+}

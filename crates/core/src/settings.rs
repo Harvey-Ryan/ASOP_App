@@ -53,6 +53,63 @@ pub struct Settings {
     /// on while signed in; this only says whether they alert. Added in
     /// schema 1 with defaults, so older files load.
     pub alerts: Alerts,
+    /// The in-game overlay: on/off, where and how big, how opaque. Added in
+    /// schema 1 with defaults (on, top-centre banner on the primary
+    /// monitor), so older files load.
+    pub overlay: OverlaySettings,
+}
+
+/// Narrowest / widest overlay, in logical pixels (before clamping to the monitor).
+pub const OVERLAY_WIDTH: (u32, u32) = (240, 3840);
+/// Lowest / tallest overlay, in logical pixels (before clamping to the monitor).
+pub const OVERLAY_HEIGHT: (u32, u32) = (60, 2160);
+/// Lowest / highest overlay opacity, in per cent (never invisible).
+pub const OVERLAY_OPACITY: (u8, u8) = (30, 100);
+/// Furthest an overlay offset may be from its monitor's corner, in logical pixels.
+pub const OVERLAY_OFFSET_MAX: i32 = 16_384;
+/// Highest monitor index accepted (Windows has no more than this many).
+pub const OVERLAY_MONITOR_MAX: u32 = 15;
+
+/// The in-game overlay's switch and layout. Sizes and offsets are logical
+/// pixels (scaled by the monitor's DPI); the window is always clamped onto
+/// its monitor ([`crate::overlay::place`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OverlaySettings {
+    /// Show the overlay while the game runs (default on).
+    pub enabled: bool,
+    /// Monitor index in Windows' list, or `None` for the primary monitor.
+    pub monitor: Option<u32>,
+    /// Offset of the left edge from the monitor's left edge, or `None` to
+    /// centre it horizontally.
+    pub x: Option<i32>,
+    /// Offset of the top edge from the monitor's top edge.
+    pub y: i32,
+    /// Width.
+    pub width: u32,
+    /// Height.
+    pub height: u32,
+    /// Opacity of the banner, per cent ([`OVERLAY_OPACITY`]).
+    pub opacity: u8,
+}
+
+impl Default for OverlaySettings {
+    fn default() -> Self {
+        Self { enabled: true, monitor: None, x: None, y: 24, width: 560, height: 180, opacity: 90 }
+    }
+}
+
+impl OverlaySettings {
+    /// Whether every value is in range.
+    pub fn is_valid(&self) -> bool {
+        let off = -OVERLAY_OFFSET_MAX..=OVERLAY_OFFSET_MAX;
+        self.monitor.is_none_or(|m| m <= OVERLAY_MONITOR_MAX)
+            && self.x.is_none_or(|x| off.contains(&x))
+            && off.contains(&self.y)
+            && (OVERLAY_WIDTH.0..=OVERLAY_WIDTH.1).contains(&self.width)
+            && (OVERLAY_HEIGHT.0..=OVERLAY_HEIGHT.1).contains(&self.height)
+            && (OVERLAY_OPACITY.0..=OVERLAY_OPACITY.1).contains(&self.opacity)
+    }
 }
 
 /// The ASOP areas, each with its own alert switch.
@@ -199,6 +256,7 @@ impl Default for Settings {
             show_as_offline: false,
             selected_guild: None,
             alerts: Alerts::default(),
+            overlay: OverlaySettings::default(),
         }
     }
 }
@@ -228,6 +286,16 @@ impl Settings {
                 Ok(())
             }
         }
+    }
+
+    /// Set the overlay's switch and layout. Out-of-range values are refused
+    /// and leave the setting unchanged.
+    pub fn set_overlay(&mut self, o: OverlaySettings) -> Result<(), SettingsError> {
+        if !o.is_valid() {
+            return Err(SettingsError::BadOverlay);
+        }
+        self.overlay = o;
+        Ok(())
     }
 
     /// Set or clear the manual game path. Bad paths are refused.
@@ -266,6 +334,8 @@ pub enum SettingsError {
     BadGamePath,
     /// A server id is not a plain id.
     BadId,
+    /// An overlay value is out of range.
+    BadOverlay,
 }
 
 impl fmt::Display for SettingsError {
@@ -275,6 +345,7 @@ impl fmt::Display for SettingsError {
             Self::UnknownTheme(t) => write!(f, "unknown theme '{t}'"),
             Self::BadGamePath => f.write_str("game folder must be a full path"),
             Self::BadId => f.write_str("invalid server id"),
+            Self::BadOverlay => f.write_str("overlay value out of range"),
         }
     }
 }
@@ -357,6 +428,11 @@ impl SettingsStore {
             s.selected_guild = None;
             reset = true;
         }
+        if !s.overlay.is_valid() {
+            // Keep the switch (a valid bool); the layout goes back to defaults.
+            s.overlay = OverlaySettings { enabled: s.overlay.enabled, ..OverlaySettings::default() };
+            reset = true;
+        }
         (s, reset.then_some(Recovery::ValuesReset))
     }
 
@@ -394,6 +470,9 @@ impl SettingsStore {
         }
         if settings.selected_guild.as_deref().is_some_and(|g| !plain_id(g)) {
             return Err(SettingsError::BadId);
+        }
+        if !settings.overlay.is_valid() {
+            return Err(SettingsError::BadOverlay);
         }
         fs::create_dir_all(&self.dir)?;
         let mut doc = settings.clone();
@@ -629,6 +708,67 @@ mod tests {
     }
 
     #[test]
+    fn overlay_defaults_migration_and_ranges() {
+        let (_d, st) = store();
+        // Older files (no overlay block) load with it on, top-centre, primary monitor.
+        fs::write(st.path(), r#"{"schema_version":1,"theme":"rsi"}"#).unwrap();
+        let (s, rec) = st.load();
+        assert_eq!(rec, None);
+        assert_eq!(s.overlay, OverlaySettings::default());
+        assert_eq!(
+            (s.overlay.enabled, s.overlay.monitor, s.overlay.x, s.overlay.y, s.overlay.opacity),
+            (true, None, None, 24, 90),
+            "on, primary monitor, centred, near the top"
+        );
+        // A partial block keeps defaults for the rest (the CI's "overlay off" file).
+        fs::write(st.path(), r#"{"schema_version":1,"overlay":{"enabled":false}}"#).unwrap();
+        let (s, rec) = st.load();
+        assert_eq!(rec, None);
+        assert_eq!(s.overlay, OverlaySettings { enabled: false, ..OverlaySettings::default() });
+        // Round trip, camelCase on disk.
+        let mut s = Settings::default();
+        let o = OverlaySettings { enabled: false, monitor: Some(1), x: Some(-40), y: 300, width: 800, height: 240, opacity: 55 };
+        s.set_overlay(o).unwrap();
+        st.save(&s).unwrap();
+        assert_eq!(st.load(), (s.clone(), None));
+        let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(st.path()).unwrap()).unwrap();
+        assert_eq!(v["overlay"], serde_json::json!({"enabled":false,"monitor":1,"x":-40,"y":300,"width":800,"height":240,"opacity":55}));
+        // Out of range: refused by set and save; on load the layout resets, the switch stays.
+        let d = OverlaySettings::default();
+        let bad = [
+            OverlaySettings { width: OVERLAY_WIDTH.0 - 1, ..d },
+            OverlaySettings { width: OVERLAY_WIDTH.1 + 1, ..d },
+            OverlaySettings { height: OVERLAY_HEIGHT.0 - 1, ..d },
+            OverlaySettings { height: OVERLAY_HEIGHT.1 + 1, ..d },
+            OverlaySettings { opacity: OVERLAY_OPACITY.0 - 1, ..d },
+            OverlaySettings { opacity: 101, ..d },
+            OverlaySettings { monitor: Some(OVERLAY_MONITOR_MAX + 1), ..d },
+            OverlaySettings { x: Some(OVERLAY_OFFSET_MAX + 1), ..d },
+            OverlaySettings { y: -OVERLAY_OFFSET_MAX - 1, ..d },
+        ];
+        for b in bad {
+            let mut c = s.clone();
+            assert!(matches!(c.set_overlay(b), Err(SettingsError::BadOverlay)), "{b:?}");
+            assert_eq!(c, s, "unchanged");
+            assert!(matches!(st.save(&Settings { overlay: b, ..Settings::default() }), Err(SettingsError::BadOverlay)));
+            let doc = serde_json::json!({"schema_version":1,"overlay":serde_json::to_value(OverlaySettings { enabled: false, ..b }).unwrap()});
+            fs::write(st.path(), doc.to_string()).unwrap();
+            let (l, rec) = st.load();
+            assert_eq!(rec, Some(Recovery::ValuesReset), "{b:?}");
+            assert_eq!(l.overlay, OverlaySettings { enabled: false, ..d });
+        }
+        // Wrong types are corrupt, like any other field.
+        fs::write(st.path(), r#"{"schema_version":1,"overlay":{"opacity":"x"}}"#).unwrap();
+        assert_eq!(st.load(), (Settings::default(), Some(Recovery::Corrupt)));
+        for edge in [
+            OverlaySettings { width: OVERLAY_WIDTH.0, height: OVERLAY_HEIGHT.1, opacity: OVERLAY_OPACITY.0, ..d },
+            OverlaySettings { width: OVERLAY_WIDTH.1, height: OVERLAY_HEIGHT.0, opacity: 100, monitor: Some(OVERLAY_MONITOR_MAX), x: Some(-OVERLAY_OFFSET_MAX), y: OVERLAY_OFFSET_MAX, ..d },
+        ] {
+            assert!(edge.is_valid(), "{edge:?}");
+        }
+    }
+
+    #[test]
     fn reset_restores_defaults_and_removes_only_its_own_leftovers() {
         let (d, st) = store();
         let mut s = Settings::default();
@@ -636,6 +776,8 @@ mod tests {
         s.show_as_offline = true;
         s.set_selected_guild(Some("919")).unwrap();
         s.alerts.set(Area::Sos, false);
+        s.overlay.enabled = false;
+        s.overlay.opacity = 40;
         st.save(&s).unwrap();
         for f in ["settings.json.corrupt", "settings.json.tmp", "settings.json.v0.bak", "settings.json.v99.bak"] {
             fs::write(d.0.join(f), "x").unwrap();

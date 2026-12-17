@@ -470,6 +470,9 @@ pub struct ServiceCounts {
     pub presence_threads: usize,
 }
 
+/// Told `true` when the game starts and `false` when it stops.
+type GameListener = Arc<dyn Fn(bool) + Send + Sync>;
+
 /// The ONE game watcher, ONE Game.log reader and presence, wired together.
 pub struct GameServices {
     log: GameLog,
@@ -477,6 +480,7 @@ pub struct GameServices {
     os: Arc<dyn GameOs>,
     timing: Timing,
     watcher: Mutex<Option<GameWatcher>>,
+    listeners: Arc<Mutex<Vec<GameListener>>>,
 }
 
 impl std::fmt::Debug for GameServices {
@@ -490,13 +494,21 @@ impl GameServices {
     pub fn new(session: Session, show_as_offline: bool, os: Arc<dyn GameOs>, timing: Timing, cfg: PresenceConfig) -> Self {
         let log = GameLog::new();
         let presence = Presence::new(session, log.clone(), show_as_offline, cfg);
-        Self { log, presence, os, timing, watcher: Mutex::new(None) }
+        Self { log, presence, os, timing, watcher: Mutex::new(None), listeners: Arc::default() }
     }
 
     #[cfg(test)]
     fn with_log(session: Session, log: GameLog, os: Arc<dyn GameOs>, timing: Timing, cfg: PresenceConfig, hidden: bool) -> Self {
         let presence = Presence::new(session, log.clone(), hidden, cfg);
-        Self { log, presence, os, timing, watcher: Mutex::new(None) }
+        Self { log, presence, os, timing, watcher: Mutex::new(None), listeners: Arc::default() }
+    }
+
+    /// Call `f(true)` when the game starts and `f(false)` when it stops, on
+    /// the watcher's own events (after the Game.log reader and presence have
+    /// heard them): no thread, no polling. `f` runs on the watcher thread and
+    /// must return quickly (the overlay hands it to the main thread).
+    pub fn add_game_listener(&self, f: impl Fn(bool) + Send + Sync + 'static) {
+        self.listeners.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::new(f));
     }
 
     /// Presence.
@@ -514,17 +526,25 @@ impl GameServices {
         let old = self.watcher.lock().unwrap_or_else(|e| e.into_inner()).take();
         drop(old); // reports Stopped if a game was running
         let Some(root) = root else { return Ok(()) };
-        let (log, presence) = (self.log.clone(), self.presence.clone());
+        let (log, presence, listeners) = (self.log.clone(), self.presence.clone(), self.listeners.clone());
+        let tell = move |running: bool| {
+            let all: Vec<GameListener> = listeners.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            for f in all {
+                f(running);
+            }
+        };
         let w = GameWatcher::start(root, self.os.clone(), self.timing, move |ev| match ev {
             GameEvent::Started(run) => {
                 if let Some(path) = run.log.clone() {
                     log.game_started(path, run.fresh);
                 }
                 presence.game_started(&run);
+                tell(true);
             }
             GameEvent::Stopped => {
                 presence.game_stopped();
                 log.game_stopped();
+                tell(false);
             }
             GameEvent::WatchLost => {}
         })?;
@@ -703,6 +723,26 @@ mod tests {
         std::thread::sleep(Duration::from_millis(800));
         assert_eq!(puts(&r.mock).len(), n, "sent after the game exited");
         assert_eq!(r.svc.presence().status().game, GameInfo::default());
+    }
+
+    #[test]
+    fn game_listeners_hear_start_and_stop_once_each() {
+        let r = rig(false, false, Reply::json(200, OK));
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let h = heard.clone();
+        r.svc.add_game_listener(move |running| h.lock().unwrap().push(running));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(heard.lock().unwrap().is_empty(), "nothing while the game is closed");
+        r.os.launch(5, "LIVE");
+        assert!(eventually(T, || *heard.lock().unwrap() == [true]));
+        assert!(r.svc.presence().status().game.running, "presence heard it first");
+        r.os.exit();
+        assert!(eventually(T, || *heard.lock().unwrap() == [true, false]));
+        // Stopping the watch while the game runs reports the stop too.
+        r.os.launch(6, "LIVE");
+        assert!(eventually(T, || heard.lock().unwrap().len() == 3));
+        r.svc.shutdown();
+        assert_eq!(*heard.lock().unwrap(), [true, false, true, false]);
     }
 
     #[test]

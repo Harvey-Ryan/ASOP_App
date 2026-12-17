@@ -48,6 +48,18 @@
 //! independent of the rest. A click opens the window on that view; "On my
 //! way" on an SOS toast answers the call.
 //!
+//! In-game overlay (core `overlay`): a second, click-through web view window
+//! (`overlay`, page `overlay.html`) that exists only while the game runs and
+//! the overlay switch is on. It is created on the game watcher's own start
+//! event and destroyed on its stop event (no polling), or at once when the
+//! switch goes off. It never takes focus: built unfocusable and hidden, made
+//! click-through, then shown with `SW_SHOWNOACTIVATE`. Every toast the hub
+//! shows also goes to its banner (area, title and body only) over ONE
+//! channel the overlay page opens; nothing is sent to the main window. Its
+//! capability (`capabilities/overlay.json`) allows only `overlay_layout` and
+//! `overlay_subscribe`; the main window reads and sets the overlay settings
+//! (`get_overlay`, `set_overlay`).
+//!
 //! Reset and removal (core `cleanup`, `settings`): Settings -> "Reset to
 //! defaults" (`reset_settings`) puts every setting back as it was on first
 //! start and keeps the sign-in. Settings -> "Remove from this PC"
@@ -69,7 +81,8 @@
 //!   with 0 when everything is gone, 1 if anything is left.
 
 use asop_core::asop::Client;
-use asop_core::notify::{parse_activation, Activation, Fetch, Hub, Sink};
+use asop_core::notify::{parse_activation, Activation, Fanout, Fetch, Hub, Sink};
+use asop_core::overlay::{self, BannerSink, Layout, MonitorArea, MonitorView, OverlayPush, OverlayView};
 use asop_core::party::{Party, PartyConfig, PartyPanel};
 use asop_core::sos::{HelpPanel, LiveSource, Sos, SosConfig, SosDraft};
 use asop_core::auth::{self, SignInPrompt};
@@ -77,7 +90,7 @@ use asop_core::cleanup;
 use asop_core::game::{self, Places, Timing};
 use asop_core::presence::{GameServices, PresenceConfig, PresenceStatus};
 use asop_core::session::{AuthStatus, Session};
-use asop_core::settings::{Alerts, Area, Settings, SettingsStore};
+use asop_core::settings::{Alerts, Area, OverlaySettings, Settings, SettingsStore};
 use asop_core::views::{self, Done, Filter, Push, Source, UiError, UiResult};
 use std::collections::HashMap;
 use std::path::Path;
@@ -86,7 +99,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::Channel;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const MAIN_WINDOW: &str = "main";
 const OPEN_FLAG: &str = "--open-window";
@@ -193,8 +206,11 @@ fn start_removal(app: &AppHandle) {
         }
         let h2 = h.clone();
         let _ = h.run_on_main_thread(move || {
-            if let Some(w) = h2.get_webview_window(MAIN_WINDOW) {
-                let _ = w.destroy();
+            // The overlay is not built again: `sync_overlay` checks REMOVING.
+            for label in [MAIN_WINDOW, overlay::LABEL] {
+                if let Some(w) = h2.get_webview_window(label) {
+                    let _ = w.destroy();
+                }
             }
             h2.exit(0);
         });
@@ -411,6 +427,186 @@ fn set_alert(area: String, on: bool, settings: State<'_, AppSettings>) -> UiResu
     .map(|s| s.alerts)
 }
 
+// ── In-game overlay ─────────────────────────────────────────────────────────
+
+/// The overlay's state: whether the game runs (from the game watcher's own
+/// start/stop events), whether its window is being built, and the hub's
+/// banner sink (open only while an overlay page listens).
+struct OverlayState {
+    game_running: AtomicBool,
+    building: AtomicBool,
+    banner: Arc<BannerSink>,
+}
+
+/// Run [`sync_overlay`] on the main thread (windows are made there).
+fn request_overlay_sync(app: &AppHandle) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || sync_overlay(&h));
+}
+
+/// Make the overlay window match the game and the switch: build it, move it
+/// and tell its page the new look, or destroy it. Main thread only; safe to
+/// call any number of times.
+fn sync_overlay(app: &AppHandle) {
+    let (Some(st), Some(settings)) = (app.try_state::<Arc<OverlayState>>(), app.try_state::<AppSettings>()) else { return };
+    let Ok(s) = settings_now(&settings) else { return };
+    let want = overlay::wanted(&s.overlay, st.game_running.load(Ordering::SeqCst)) && REMOVING.get().is_none();
+    match (want, app.get_webview_window(overlay::LABEL)) {
+        (false, Some(w)) => {
+            if let Err(e) = w.destroy() {
+                eprintln!("overlay: could not be closed: {e}");
+            }
+        }
+        (true, Some(w)) => {
+            place_overlay(app, &w, &s.overlay);
+            st.banner.push(&OverlayPush::Layout { layout: Layout::of(&s.theme, &s.overlay) });
+        }
+        (true, None) => build_overlay(app, &st, &s.overlay),
+        (false, None) => {}
+    }
+}
+
+/// Build the overlay window: no frame, see-through, always on top, not in
+/// the taskbar, never focusable, click-through. Built HIDDEN (as the main
+/// window, see `open_main_window`) and shown only once it ignores the mouse
+/// and sits where it belongs, without activating it. If anything fails it
+/// is logged and the app carries on without an overlay.
+fn build_overlay(app: &AppHandle, st: &OverlayState, o: &OverlaySettings) {
+    if st.building.swap(true, Ordering::SeqCst) {
+        return; // building pumps messages; the build in progress re-syncs when done
+    }
+    let built = WebviewWindowBuilder::new(app, overlay::LABEL, WebviewUrl::App(overlay::PAGE.into()))
+        .title(overlay::TITLE)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .visible(false)
+        .build();
+    st.building.store(false, Ordering::SeqCst);
+    let w = match built {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("overlay: could not be created: {e}");
+            return;
+        }
+    };
+    // Never show a window that could catch the player's clicks.
+    if let Err(e) = w.set_ignore_cursor_events(true) {
+        eprintln!("overlay: could not be made click-through: {e}");
+        let _ = w.destroy();
+        return;
+    }
+    place_overlay(app, &w, o);
+    #[cfg(windows)]
+    match w.hwnd() {
+        Ok(h) => {
+            if !overlay::show_without_focus(h.0 as isize) {
+                eprintln!("overlay: shown, but not every window call succeeded");
+            }
+        }
+        Err(e) => {
+            eprintln!("overlay: no window handle: {e}");
+            let _ = w.destroy();
+            return;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = w.show();
+    // The game may have stopped, or the switch gone off, while it was built.
+    sync_overlay(app);
+}
+
+/// Move and size the overlay onto its monitor (physical pixels, clamped).
+fn place_overlay(app: &AppHandle, w: &WebviewWindow, o: &OverlaySettings) {
+    let monitors = app.available_monitors().unwrap_or_default();
+    let primary = app.primary_monitor().ok().flatten();
+    let pi = primary.and_then(|p| monitors.iter().position(|m| m.position() == p.position() && m.size() == p.size()));
+    let Some(i) = overlay::pick_monitor(o.monitor, monitors.len(), pi) else { return };
+    let m = &monitors[i];
+    let area = MonitorArea { x: m.position().x, y: m.position().y, width: m.size().width, height: m.size().height, scale: m.scale_factor() };
+    let r = overlay::place(o, &area);
+    // Position first: crossing to a monitor of another DPI resizes the window.
+    if let Err(e) = w.set_position(PhysicalPosition::new(r.x, r.y)).and_then(|_| w.set_size(PhysicalSize::new(r.width, r.height))) {
+        eprintln!("overlay: could not be placed: {e}");
+    }
+}
+
+fn overlay_view(app: &AppHandle, o: OverlaySettings) -> OverlayView {
+    let primary = app.primary_monitor().ok().flatten();
+    let monitors = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| MonitorView {
+            index: i as u32,
+            width: m.size().width,
+            height: m.size().height,
+            primary: primary.as_ref().is_some_and(|p| p.position() == m.position() && p.size() == m.size()),
+        })
+        .collect();
+    OverlayView { overlay: o, monitors }
+}
+
+/// Main window: the overlay's switch and layout, and the monitors.
+#[tauri::command]
+fn get_overlay(app: AppHandle, settings: State<'_, AppSettings>) -> UiResult<OverlayView> {
+    Ok(overlay_view(&app, settings_now(&settings)?.overlay))
+}
+
+/// Main window: set the overlay's switch and layout (refused if out of
+/// range). Off destroys the overlay at once; on while the game runs builds it.
+#[tauri::command]
+fn set_overlay(overlay: OverlaySettings, app: AppHandle, settings: State<'_, AppSettings>) -> UiResult<OverlayView> {
+    let s = save_settings(&settings, |s| s.set_overlay(overlay).map_err(|_| UiError::invalid()))?;
+    request_overlay_sync(&app);
+    Ok(overlay_view(&app, s.overlay))
+}
+
+/// Refuse a call that does not come from the overlay window (its capability
+/// already allows these commands to it alone; this is a second lock).
+fn from_overlay(window: &tauri::Window) -> UiResult<()> {
+    if window.label() == overlay::LABEL {
+        Ok(())
+    } else {
+        Err(UiError::invalid())
+    }
+}
+
+/// Overlay window: its look (theme, banner opacity, seconds an item stays).
+#[tauri::command]
+fn overlay_layout(window: tauri::Window, settings: State<'_, AppSettings>) -> UiResult<Layout> {
+    from_overlay(&window)?;
+    let s = settings_now(&settings)?;
+    Ok(Layout::of(&s.theme, &s.overlay))
+}
+
+/// Overlay window: the channel for banner items and look changes. Dropped
+/// when the overlay window is destroyed.
+#[tauri::command]
+fn overlay_subscribe(on_push: Channel<OverlayPush>, window: tauri::Window, st: State<'_, Arc<OverlayState>>) -> UiResult<()> {
+    from_overlay(&window)?;
+    st.banner.open(move |p| {
+        let _ = on_push.send(p.clone());
+    });
+    // CI only: `--demo-overlay` sends the demo SOS calls through the hub, so
+    // the screenshot shows real banner items.
+    #[cfg(feature = "ui-demo")]
+    if std::env::args().any(|a| a == "--demo-overlay") {
+        if let Some(cell) = window.try_state::<LiveCell>() {
+            run_fetches(&cell, vec![Fetch::Help]);
+        }
+    }
+    Ok(())
+}
+
 // ── SOS and party ───────────────────────────────────────────────────────────
 
 /// The SOS view: the player's call and the calls they can see. `force`
@@ -499,13 +695,14 @@ party_command!(/// Accept or decline an invite or a join request.
 /// offline) and the settings folder's leftover copies removed. The sign-in
 /// is kept. A manual game folder that is cleared applies at the next start.
 #[tauri::command]
-fn reset_settings(settings: State<'_, AppSettings>, game: State<'_, Arc<GameServices>>) -> UiResult<Done> {
+fn reset_settings(app: AppHandle, settings: State<'_, AppSettings>, game: State<'_, Arc<GameServices>>) -> UiResult<Done> {
     let mut current = settings.current.lock().map_err(|_| UiError::failed("Settings are unavailable."))?;
     let fresh = settings.store.reset().map_err(|_| UiError::failed("Could not reset settings."))?;
     let offline = fresh.show_as_offline;
     *current = fresh;
     drop(current);
     game.presence().set_show_as_offline(offline);
+    request_overlay_sync(&app);
     Ok(Done { message: "Settings are back to their defaults.".to_owned() })
 }
 
@@ -529,12 +726,15 @@ fn get_theme(settings: State<'_, AppSettings>) -> String {
 
 /// Validate, apply and persist a theme id.
 #[tauri::command]
-fn set_theme(theme: String, settings: State<'_, AppSettings>) -> Result<(), String> {
+fn set_theme(theme: String, app: AppHandle, settings: State<'_, AppSettings>) -> Result<(), String> {
     let mut current = settings.current.lock().map_err(|_| "settings unavailable".to_string())?;
     let mut next = current.clone();
     next.set_theme(&theme).map_err(|e| e.to_string())?;
     settings.store.save(&next).map_err(|_| "could not save settings".to_string())?;
     *current = next;
+    drop(current);
+    // An open overlay takes the new theme too.
+    request_overlay_sync(&app);
     Ok(())
 }
 
@@ -774,11 +974,21 @@ fn main() {
             party_take_out,
             party_answer,
             reset_settings,
-            remove_app_data
+            remove_app_data,
+            get_overlay,
+            set_overlay,
+            overlay_layout,
+            overlay_subscribe
         ])
         // The window and its web view are destroyed on close: drop what was
         // held for it (the update channel, the server tags).
         .on_window_event(|window, event| {
+            // The overlay is gone: its page no longer gets banner items.
+            if window.label() == overlay::LABEL && matches!(event, WindowEvent::Destroyed) {
+                if let Some(st) = window.try_state::<Arc<OverlayState>>() {
+                    st.banner.close();
+                }
+            }
             if window.label() == MAIN_WINDOW && matches!(event, WindowEvent::Destroyed) {
                 if let Some(slot) = window.try_state::<PushSlot>() {
                     slot.set(None);
@@ -835,20 +1045,40 @@ fn main() {
             let to_window = slot.clone();
             session.add_status_listener(move |_| to_window.send(Push::Auth));
 
-            // Notifications: ONE hub, Windows toasts as its sink.
+            // Notifications: ONE hub; its toasts go to Windows and to the
+            // overlay banner (only while an overlay page listens).
             let handle = app.handle().clone();
             let clicks = cell.clone();
             #[cfg(windows)]
             let toasts = Arc::new(asop_core::toast::WinToasts::new(move |arg| on_toast_click(&handle, &clicks, arg)));
             #[cfg(windows)]
-            let sink: Arc<dyn Sink> = toasts.clone();
+            let toast_sink: Arc<dyn Sink> = toasts.clone();
             #[cfg(not(windows))]
-            let sink: Arc<dyn Sink> = {
+            let toast_sink: Arc<dyn Sink> = {
                 let _ = (handle, clicks);
                 Arc::new(NoToasts)
             };
+            let banner = Arc::new(BannerSink::new());
+            let sink: Arc<dyn Sink> = Arc::new(Fanout(vec![toast_sink, banner.clone()]));
             let switches = shared.clone();
             let hub = Arc::new(Hub::new(sink, move || switches.lock().map(|s| s.alerts).unwrap_or_default()));
+
+            // In-game overlay: built and destroyed on the game watcher's own
+            // start/stop events (handed to the main thread).
+            let ov = Arc::new(OverlayState { game_running: AtomicBool::new(false), building: AtomicBool::new(false), banner });
+            app.manage(ov.clone());
+            let on_game = app.handle().clone();
+            let flag = ov.clone();
+            services.add_game_listener(move |running| {
+                flag.game_running.store(running, Ordering::SeqCst);
+                request_overlay_sync(&on_game);
+            });
+            // CI only: `--demo-overlay` shows the overlay as if the game ran.
+            #[cfg(feature = "ui-demo")]
+            if std::env::args().any(|a| a == "--demo-overlay") {
+                ov.game_running.store(true, Ordering::SeqCst);
+                request_overlay_sync(app.handle());
+            }
 
             // Party: the heartbeat's answers go to the hub (invites) and the
             // window (refetch the Party view). "Away" = the game is closed.
@@ -876,6 +1106,7 @@ fn main() {
             let sos = Arc::new(Sos::new(live_src, move || game.presence().status().game, party, Some(&session), SosConfig::default()));
             app.manage(sos.clone());
             let _ = cell.set(Live { sos: sos.clone(), hub: hub.clone() });
+            app.manage(cell.clone());
             // Signed in (now or later): one party fetch, so a party joined
             // before an app restart gets its heartbeat back. Signed out:
             // forget which toasts were shown.
