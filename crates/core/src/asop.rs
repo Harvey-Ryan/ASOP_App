@@ -32,6 +32,9 @@ const MAX_BODY: u64 = 4 * 1024 * 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Connect limit.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How far ahead the Events tab looks, in days: ASOP's most (`DESKTOP_EVENTS_MAX_DAYS`);
+/// without it ASOP answers only the next 7 days.
+pub(crate) const EVENT_DAYS: u8 = 14;
 /// The alert stream: ASOP pings every 25 s, so 70 s of silence means the
 /// connection is dead.
 pub(crate) const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(70);
@@ -403,9 +406,10 @@ impl Client {
 
     // ── Events (per-guild writes) ────────────────────────────────────────────
 
-    /// `GET /desktop/events` (all the person's servers).
+    /// `GET /desktop/events?days=14` (all the person's servers). ASOP looks 7
+    /// days ahead unless asked, and at most `EVENT_DAYS` (14).
     pub fn events(&self, t: &Token) -> Result<EventsTab, ApiError> {
-        self.get("/events", t)
+        self.get(&format!("/events?days={EVENT_DAYS}"), t)
     }
 
     fn event_path(guild: &str, event: &str, what: &str) -> Result<String, ApiError> {
