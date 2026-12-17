@@ -386,6 +386,31 @@ export type Alerts = Record<AreaId, boolean>;
 export const getAlerts = () => call<Alerts>("get_alerts");
 export const setAlert = (area: AreaId, on: boolean) => call<Alerts>("set_alert", { area, on });
 
+// ── In-game overlay ──────────────────────────────────────────────────────────
+
+/** Overlay switch and layout (logical pixels; the app clamps it onto the monitor). */
+export interface OverlaySettings {
+  enabled: boolean;
+  monitor: number | null;
+  x: number | null;
+  y: number;
+  width: number;
+  height: number;
+  opacity: number;
+}
+export interface MonitorInfo {
+  index: number;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+export interface OverlayView {
+  overlay: OverlaySettings;
+  monitors: MonitorInfo[];
+}
+export const getOverlay = () => call<OverlayView>("get_overlay");
+export const setOverlay = (overlay: OverlaySettings) => call<OverlayView>("set_overlay", { overlay });
+
 // ── Reset and removal ────────────────────────────────────────────────────────
 
 /** Every setting back to its default; the sign-in is kept. */

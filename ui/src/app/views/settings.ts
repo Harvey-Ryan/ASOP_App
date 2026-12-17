@@ -1,5 +1,5 @@
-// Settings: per-area alert switches, Show as Offline, theme, reset to
-// defaults and remove from this PC.
+// Settings: per-area alert switches, Show as Offline, the in-game overlay,
+// theme, reset to defaults and remove from this PC.
 import { button, el } from "../dom";
 import * as ipc from "../ipc";
 import { defineView, notice, section, type Ctx } from "../kit";
@@ -8,11 +8,16 @@ import { DEFAULT_THEME, THEMES } from "../../theme/themes";
 interface SettingsData {
   alerts: ipc.Alerts | null;
   presence: ipc.PresenceStatus | null;
+  overlay: ipc.OverlayView | null;
 }
 
 async function load(): Promise<SettingsData> {
-  const [alerts, presence] = await Promise.all([ipc.getAlerts().catch(() => null), ipc.presenceSettings().catch(() => null)]);
-  return { alerts, presence };
+  const [alerts, presence, overlay] = await Promise.all([
+    ipc.getAlerts().catch(() => null),
+    ipc.presenceSettings().catch(() => null),
+    ipc.getOverlay().catch(() => null),
+  ]);
+  return { alerts, presence, overlay };
 }
 
 /** An on/off switch (role="switch"): Space or Enter toggles it. */
@@ -36,6 +41,66 @@ function toggle(id: string, label: string, help: string | null, on: boolean, cha
     ).finally(() => (sw.disabled = false));
   });
   return el("div", { cls: "setting" }, el("div", {}, lab, help ? el("p", { cls: "meta" }, help) : null), out, sw);
+}
+
+/** A labelled drop-down whose choice is saved at once. */
+function choice<T>(id: string, label: string, options: { label: string; value: T }[], current: number, save: (v: T) => Promise<void>): HTMLElement {
+  const sel = el("select", { cls: "select", id });
+  options.forEach((o, i) => sel.append(el("option", { value: String(i), selected: i === current }, o.label)));
+  const out = el("span", { cls: "switch-result", attrs: { "aria-live": "polite" } });
+  sel.addEventListener("change", () => {
+    const o = options[Number(sel.value)];
+    if (!o) return;
+    sel.disabled = true;
+    save(o.value).then(
+      () => {
+        out.textContent = "Saved";
+        out.className = "switch-result";
+      },
+      (e: unknown) => {
+        out.textContent = ipc.asError(e).message;
+        out.className = "switch-result result-bad";
+      },
+    ).finally(() => (sel.disabled = false));
+  });
+  return el("div", { cls: "setting" }, el("div", {}, el("label", { cls: "switch-label", htmlFor: id }, label)), out, sel);
+}
+
+const SIZES = [
+  { label: "Small", value: { width: 420, height: 140 } },
+  { label: "Medium", value: { width: 560, height: 180 } },
+  { label: "Large", value: { width: 720, height: 240 } },
+];
+const PLACES = [
+  { label: "Top centre", value: { x: null as number | null, y: 24 } },
+  { label: "Top left", value: { x: 24 as number | null, y: 24 } },
+  { label: "Top right", value: { x: 16384 as number | null, y: 24 } },
+];
+const OPACITIES = [100, 90, 75, 60, 45, 30].map((v) => ({ label: `${v} %`, value: v }));
+
+/** The overlay's switch and layout; each change is saved (and applied) at once. */
+function overlaySettings(view: ipc.OverlayView): HTMLElement {
+  let cur = view.overlay;
+  const save = async (patch: Partial<ipc.OverlaySettings>): Promise<ipc.OverlaySettings> => {
+    cur = (await ipc.setOverlay({ ...cur, ...patch })).overlay;
+    return cur;
+  };
+  const monitors = [
+    { label: "Primary monitor", value: null as number | null },
+    ...view.monitors.map((m) => ({ label: `Monitor ${m.index + 1} (${m.width} x ${m.height})${m.primary ? ", primary" : ""}`, value: m.index as number | null })),
+  ];
+  const pick = <T,>(opts: { value: T }[], same: (v: T) => boolean): number => Math.max(0, opts.findIndex((o) => same(o.value)));
+  return el(
+    "div",
+    { cls: "card settings-list" },
+    toggle("overlay-on", "Show the overlay in game", "Alerts also appear in a see-through strip over the game, by the switches above. It never takes the mouse or the keyboard from the game.", cur.enabled, (on) =>
+      save({ enabled: on }).then((o) => o.enabled),
+    ),
+    choice("overlay-monitor", "Monitor", monitors, pick(monitors, (v) => v === cur.monitor), (v) => save({ monitor: v }).then(() => undefined)),
+    choice("overlay-place", "Position", PLACES, pick(PLACES, (v) => v.x === cur.x || (v.x !== null && cur.x !== null && v.x > 24 && cur.x > 24)), (v) => save(v).then(() => undefined)),
+    choice("overlay-size", "Size", SIZES, pick(SIZES, (v) => v.width === cur.width && v.height === cur.height), (v) => save(v).then(() => undefined)),
+    choice("overlay-opacity", "Opacity", OPACITIES, pick(OPACITIES, (v) => v === cur.opacity), (v) => save({ opacity: v }).then(() => undefined)),
+  );
 }
 
 /**
@@ -92,7 +157,7 @@ function resetAndRemove(ctx: Ctx): HTMLElement {
     el(
       "div",
       { cls: "setting setting-wrap" },
-      el("div", {}, el("p", {}, "Reset to defaults"), el("p", { cls: "meta" }, "Theme, alert switches, selected server, game folder and Show me as offline go back to their defaults. You stay signed in.")),
+      el("div", {}, el("p", {}, "Reset to defaults"), el("p", { cls: "meta" }, "Theme, alert switches, overlay, selected server, game folder and Show me as offline go back to their defaults. You stay signed in.")),
       reset,
     ),
     ctx.result("reset"),
@@ -164,6 +229,7 @@ function render(d: SettingsData, ctx: Ctx): Node {
       ),
     ),
     section("Presence", null, presence),
+    section("In-game overlay", null, d.overlay ? overlaySettings(d.overlay) : el("p", { cls: "empty" }, "Overlay settings are unavailable.")),
     section("Theme", null, grid),
     section("Reset and remove", null, resetAndRemove(ctx)),
   );
