@@ -1,5 +1,5 @@
-// Settings: per-area alert switches, Show as Offline, the in-game overlay,
-// theme, reset to defaults and remove from this PC.
+// Settings: per-area alert switches, Show as Offline, the in-game overlay
+// and its hotkeys, theme, reset to defaults and remove from this PC.
 import { button, el } from "../dom";
 import * as ipc from "../ipc";
 import { defineView, notice, section, type Ctx } from "../kit";
@@ -9,15 +9,17 @@ interface SettingsData {
   alerts: ipc.Alerts | null;
   presence: ipc.PresenceStatus | null;
   overlay: ipc.OverlayView | null;
+  hotkeys: ipc.HotkeysView | null;
 }
 
 async function load(): Promise<SettingsData> {
-  const [alerts, presence, overlay] = await Promise.all([
+  const [alerts, presence, overlay, hotkeys] = await Promise.all([
     ipc.getAlerts().catch(() => null),
     ipc.presenceSettings().catch(() => null),
     ipc.getOverlay().catch(() => null),
+    ipc.getHotkeys().catch(() => null),
   ]);
-  return { alerts, presence, overlay };
+  return { alerts, presence, overlay, hotkeys };
 }
 
 /** An on/off switch (role="switch"): Space or Enter toggles it. */
@@ -93,7 +95,7 @@ function overlaySettings(view: ipc.OverlayView): HTMLElement {
   return el(
     "div",
     { cls: "card settings-list" },
-    toggle("overlay-on", "Show the overlay in game", "Alerts also appear in a see-through strip over the game, by the switches above. It never takes the mouse or the keyboard from the game.", cur.enabled, (on) =>
+    toggle("overlay-on", "Show the overlay in game", "Alerts also appear in a see-through strip over the game, by the switches above. It takes the mouse and keyboard only while you open its drawer with the drawer key.", cur.enabled, (on) =>
       save({ enabled: on }).then((o) => o.enabled),
     ),
     choice("overlay-monitor", "Monitor", monitors, pick(monitors, (v) => v === cur.monitor), (v) => save({ monitor: v }).then(() => undefined)),
@@ -101,6 +103,75 @@ function overlaySettings(view: ipc.OverlayView): HTMLElement {
     choice("overlay-size", "Size", SIZES, pick(SIZES, (v) => v.width === cur.width && v.height === cur.height), (v) => save(v).then(() => undefined)),
     choice("overlay-opacity", "Opacity", OPACITIES, pick(OPACITIES, (v) => v === cur.opacity), (v) => save({ opacity: v }).then(() => undefined)),
   );
+}
+
+/** The key from a keydown, as the app writes it (`O`, `5`, `F9`), or null. */
+function keyName(e: KeyboardEvent): string | null {
+  // The character on the player's layout first (what Windows' key codes
+  // follow for letters), else the physical key (Shift+5 gives "%").
+  if (/^[a-z0-9]$/i.test(e.key)) return e.key.toUpperCase();
+  const code = /^(?:Key([A-Z])|Digit([0-9])|(F[0-9]{1,2}))$/.exec(e.code);
+  return code ? (code[1] ?? code[2] ?? code[3] ?? null) : null;
+}
+
+const STATE_TEXT: Record<ipc.HotkeyItem["state"], string> = {
+  off: "Works while the game runs with the overlay on",
+  on: "Active now",
+  inUse: "In use by another app",
+  clash: "Used by the game",
+};
+
+/** One hotkey: its keys, whether it works, and Change (captures the next combination). */
+function hotkeyRow(item: ipc.HotkeyItem, rerender: (v: ipc.HotkeysView) => void): HTMLElement {
+  const keys = el("kbd", { cls: "hotkey-keys" }, item.binding);
+  const out = el("span", { cls: item.problem ? "switch-result result-bad" : "switch-result", attrs: { "aria-live": "polite" } }, item.problem ?? STATE_TEXT[item.state]);
+  const change = el("button", { type: "button", cls: "btn" }, "Change");
+  let capturing = false;
+  const stop = (text: string, bad: boolean): void => {
+    capturing = false;
+    window.removeEventListener("keydown", onKey, true);
+    change.textContent = "Change";
+    out.textContent = text;
+    out.className = bad ? "switch-result result-bad" : "switch-result";
+  };
+  const onKey = (e: KeyboardEvent): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") return stop("Not changed.", false);
+    if (["Control", "Shift", "Alt", "Meta", "AltGraph", "OS"].includes(e.key)) return; // wait for the key itself
+    const k = keyName(e);
+    if (!k) return stop("Use a letter, a digit or F1-F24 with Ctrl, Alt, Shift or Win.", true);
+    const combo = [e.ctrlKey ? "Ctrl" : "", e.altKey ? "Alt" : "", e.shiftKey ? "Shift" : "", e.metaKey ? "Win" : "", k].filter(Boolean).join("+");
+    window.removeEventListener("keydown", onKey, true);
+    change.disabled = true;
+    out.textContent = `Saving ${combo}...`;
+    ipc.setHotkey(item.id, combo).then(
+      (v) => rerender(v),
+      (err: unknown) => {
+        change.disabled = false;
+        stop(ipc.asError(err).message, true);
+      },
+    );
+  };
+  change.addEventListener("click", () => {
+    if (capturing) return stop("Not changed.", false);
+    capturing = true;
+    change.textContent = "Cancel";
+    out.className = "switch-result";
+    out.textContent = "Press the new combination (Escape cancels).";
+    window.addEventListener("keydown", onKey, true);
+  });
+  return el("div", { cls: "setting" }, el("div", {}, el("p", { cls: "switch-label" }, item.label), keys), out, change);
+}
+
+/** The Hotkeys block: each binding, its state, Change; the clash note. */
+function hotkeysSettings(view: ipc.HotkeysView): HTMLElement {
+  const box = el("div", { cls: "card settings-list" });
+  const render = (v: ipc.HotkeysView): void => {
+    box.replaceChildren(...v.items.map((i) => hotkeyRow(i, render)), el("p", { cls: "meta" }, v.note));
+  };
+  render(view);
+  return box;
 }
 
 /**
@@ -230,6 +301,12 @@ function render(d: SettingsData, ctx: Ctx): Node {
     ),
     section("Presence", null, presence),
     section("In-game overlay", null, d.overlay ? overlaySettings(d.overlay) : el("p", { cls: "empty" }, "Overlay settings are unavailable.")),
+    section(
+      "Hotkeys",
+      null,
+      d.hotkeys ? hotkeysSettings(d.hotkeys) : el("p", { cls: "empty" }, "Hotkey settings are unavailable."),
+      notice("The drawer key opens the overlay's drawer (Escape closes it). The SOS key sends an SOS only when pressed twice within 3 seconds.", "info"),
+    ),
     section("Theme", null, grid),
     section("Reset and remove", null, resetAndRemove(ctx)),
   );
