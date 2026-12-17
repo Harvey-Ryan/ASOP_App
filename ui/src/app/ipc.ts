@@ -395,11 +395,6 @@ export const AREAS = [
     info: "Alerts you when loot opens for an event you said Yes to, for up to 2 hours after it opens.",
   },
   {
-    id: "roles",
-    label: "Roles",
-    info: "No effect yet: ASOP does not send role alerts to the app.",
-  },
-  {
     id: "notices",
     label: "Org notices",
     info: "No effect yet: org notices show in the Notices tab but do not alert you.",
