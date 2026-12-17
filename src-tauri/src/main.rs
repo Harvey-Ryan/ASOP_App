@@ -977,7 +977,7 @@ fn push_mining(app: &AppHandle) {
         st.banner.push(&OverlayPush::Mining { mining: mining_view(app) });
     }
     if let Some(slot) = app.try_state::<PushSlot>() {
-        slot.send(Push::Refetch { areas: vec!["mining"] });
+        slot.send(Push::Refetch { areas: vec!["settings"] });
     }
 }
 

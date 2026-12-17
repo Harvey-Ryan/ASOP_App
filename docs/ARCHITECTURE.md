@@ -308,7 +308,7 @@ subscribe to core services. A module that is switched off holds nothing.
   (`crates/core/src/testdata/mining.json`; never game data).
 - **Output**: a banner item (area `mining`) only when the reading changes,
   and the drawer's Mining panel (`OverlayPush::Mining`: switch, area, key,
-  last reading, problem). The main window gets "fetch `mining` again".
+  last reading, problem). The main window gets "fetch `settings` again" (its Mining reader block).
 - **Picking the area**: from Settings ("Pick the area", `mining_pick`) or
   the drawer; only while the overlay is up (the game runs). The drawer
   opens and the overlay window grows over its whole monitor
