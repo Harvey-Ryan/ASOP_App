@@ -33,8 +33,9 @@
 //! - user32 `GetForegroundWindow` / `SetForegroundWindow`: the overlay
 //!   drawer records which window had the foreground when it opens (the
 //!   game), takes the foreground so the player can click and press Escape,
-//!   and hands it back when it closes. `SetLayeredWindowAttributes` again
-//!   after the drawer closes (the window is layered again).
+//!   and hands it back when it closes. Opening and closing the drawer
+//!   re-apply the window's styles, so [`crate::overlay::show_without_focus`]
+//!   runs again after each (layered attributes, shown without activation).
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -451,13 +452,4 @@ pub(crate) fn set_foreground(hwnd: isize) -> bool {
     let h = hwnd as windows_sys::Win32::Foundation::HWND;
     // SAFETY: user32 checks the handle; a stale one fails, never touches memory.
     unsafe { hwnd != 0 && IsWindow(h) != 0 && SetForegroundWindow(h) != 0 }
-}
-
-/// Full-alpha layered attributes on `hwnd` (needed again after its layered
-/// style was cleared and set). True if the call succeeded.
-pub(crate) fn relayer(hwnd: isize) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SetLayeredWindowAttributes, LWA_ALPHA};
-    let h = hwnd as windows_sys::Win32::Foundation::HWND;
-    // SAFETY: as above; no pointers.
-    unsafe { IsWindow(h) != 0 && SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA) != 0 }
 }

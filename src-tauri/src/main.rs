@@ -604,9 +604,15 @@ fn set_drawer(app: &AppHandle, want: Option<bool>) {
         if let Err(e) = w.set_ignore_cursor_events(false).and_then(|_| w.set_focusable(true)) {
             eprintln!("overlay: drawer could not take the mouse: {e}");
         }
+        // Tao re-applies the window's styles from its own flags, which never
+        // saw the overlay shown (it is shown by winsys, without activation):
+        // show it again so the style change cannot leave it hidden.
         #[cfg(windows)]
-        if !overlay::set_foreground(hwnd) {
-            eprintln!("overlay: drawer opened without the foreground");
+        {
+            overlay::show_without_focus(hwnd);
+            if !overlay::set_foreground(hwnd) {
+                eprintln!("overlay: drawer opened without the foreground");
+            }
         }
         st.banner.push(&OverlayPush::Drawer { open: true });
         keys.svc.set_escape(true);
@@ -624,7 +630,11 @@ fn set_drawer(app: &AppHandle, want: Option<bool>) {
         }
         #[cfg(windows)]
         {
-            overlay::relayer(hwnd);
+            // Layered again (attributes needed to be drawn) and shown again
+            // without activation (see opening).
+            if !overlay::show_without_focus(hwnd) {
+                eprintln!("overlay: drawer closed, but not every window call succeeded");
+            }
             let fg = overlay::foreground_window();
             if prev != 0 && prev != hwnd && (fg == hwnd || fg == 0) && !overlay::set_foreground(prev) {
                 eprintln!("overlay: the foreground could not be handed back");
