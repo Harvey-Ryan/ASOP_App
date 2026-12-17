@@ -66,9 +66,22 @@
                   foreground, it still is).
        up         Sample 60 s: private WS and private bytes <=
                   budget.overlay_in_game.private_working_set_mb_max (150 MB).
+       hotkeys    (Phase 2b) The app's thread 'asop-hotkeys' must exist
+                  while the game runs with the overlay on (WAIT up to 20 s),
+                  and never in phase 3 (overlay off).
+       drawer     Ctrl+Shift+O is sent with SendInput (what a keyboard does).
+                  WAIT (timeout 10 s) until the overlay window loses
+                  WS_EX_TRANSPARENT (it takes the mouse) and WS_EX_NOACTIVATE.
+                  Sample 60 s with the drawer open: private WS and private
+                  bytes <= overlay_in_game. Ctrl+Shift+O again: WAIT until it
+                  is click-through, never-activated and drawn again; if the
+                  stand-in had the foreground before the drawer opened, it has
+                  it again. Then the drawer is opened once more and Escape
+                  must close it.
        exit       The fake game is killed. WAIT (timeout 30 s) until the
-                  overlay window and every WebView2 process are gone; from
-                  15 s after the kill, sample 60 s held to the idle budget.
+                  overlay window, every WebView2 process and the
+                  'asop-hotkeys' thread are gone; from 15 s after the kill,
+                  sample 60 s held to the idle budget.
 
   Metrics (each summed over the tree, sampled every 1 s):
     private working set  PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize
@@ -145,6 +158,18 @@ public static class Fp {
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int cb);
   [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte alpha, out uint flags);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }
+  [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  // Press the keys in order, release them in reverse (like a person). Returns events injected.
+  public static uint Keys(params ushort[] vks) {
+    var list = new List<INPUT>();
+    foreach (var vk in vks) { var i = new INPUT(); i.type = 1; i.u.ki.wVk = vk; list.Add(i); }
+    for (int k = vks.Length - 1; k >= 0; k--) { var i = new INPUT(); i.type = 1; i.u.ki.wVk = vks[k]; i.u.ki.dwFlags = 2; list.Add(i); }
+    return SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+  }
   [StructLayout(LayoutKind.Sequential)]
   struct THREADENTRY32 { public uint dwSize; public uint cntUsage; public uint th32ThreadID; public uint th32OwnerProcessID; public int tpBasePri; public int tpDeltaPri; public uint dwFlags; }
   [DllImport("kernel32.dll")] static extern bool Thread32First(IntPtr s, ref THREADENTRY32 e);
@@ -557,6 +582,8 @@ try {
   $offWins = @(OverlayWindows $root)
   Check 'overlay off: no overlay window in game' ($offWins.Count -eq 0) "$($offWins.Count) '$overlayTitle' window(s) after $seconds s in game"
   Check 'overlay off: no WebView2 in game' ($inGame.tree.webview2 -eq 0) "$($inGame.tree.webview2) msedgewebview2.exe in tree"
+  $offNames = Names $root
+  Check 'overlay off: no hotkey thread in game' (@($offNames | Where-Object { $_ -eq 'asop-hotkeys' }).Count -eq 0) "named threads: $(@($offNames | Where-Object { $_ -like 'asop-*' }) -join ', ')"
   $g.lines_written = (Receive-Job -Wait $writer | Select-Object -Last 1)
   Remove-Job $writer -Force
   $writer = $null
@@ -656,6 +683,62 @@ try {
   Check 'overlay up: peak private bytes' ($up.peak_private_bytes_mb -le $overlayMb) "$($up.peak_private_bytes_mb) MB (avg $($up.avg_private_bytes_mb)) <= $overlayMb (overlay_in_game)"
   Check 'overlay up: WebView2 running' ($up.tree.webview2 -gt 0) "$($up.tree.webview2) msedgewebview2.exe in tree"
 
+  # ---- Hotkeys and the drawer (Phase 2b) ----------------------------------
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $hk = $false
+  while ($sw.Elapsed.TotalSeconds -lt 20) {
+    if (@(Names $root | Where-Object { $_ -eq 'asop-hotkeys' }).Count -eq 1) { $hk = $true; break }
+    Start-Sleep -Milliseconds 250
+  }
+  $o.hotkey_thread_seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+  Check 'hotkeys: one asop-hotkeys thread while the game runs' $hk "after $($o.hotkey_thread_seconds) s; named threads: $(@(Names $root | Where-Object { $_ -like 'asop-*' }) -join ', ')"
+  function OverlayEx { $w = @(OverlayWindows $root | Where-Object { $_.Visible }) | Select-Object -First 1; if ($w) { $w } else { $null } }
+  # Wait until the overlay's ex style passes $test (timeout $secs); the last window seen.
+  function WaitOverlay([scriptblock]$test, [int]$secs) {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $w = $null
+    while ($clock.Elapsed.TotalSeconds -lt $secs) {
+      $w = OverlayEx
+      if ($w -and (& $test $w)) { return ,@($true, $w, [Math]::Round($clock.Elapsed.TotalSeconds, 1)) }
+      Start-Sleep -Milliseconds 200
+    }
+    return ,@($false, $w, [Math]::Round($clock.Elapsed.TotalSeconds, 1))
+  }
+  $isOpen = { param($w) (($w.Ex -band 0x00000020) -eq 0) -and (($w.Ex -band 0x08000000) -eq 0) }
+  $isClosed = { param($w) (($w.Ex -band 0x00000020) -ne 0) -and (($w.Ex -band 0x00080000) -ne 0) -and (($w.Ex -band 0x08000000) -ne 0) -and $w.LayeredDrawn -and $w.UserVisible }
+  $VK_CTRL = [uint16]0x11; $VK_SHIFT = [uint16]0x10; $VK_O = [uint16]0x4F; $VK_ESC = [uint16]0x1B
+  if ($standInHwnd -ne 0) { [void][Fp]::SetForegroundWindow([IntPtr]$standInHwnd); Start-Sleep -Milliseconds 500 }
+  $fgBeforeDrawer = [Fp]::Foreground()
+  $standInHad = ($standInHwnd -ne 0 -and $fgBeforeDrawer[0] -eq $standInHwnd)
+  $sent = [Fp]::Keys([uint16[]]@($VK_CTRL, $VK_SHIFT, $VK_O))
+  $r1 = WaitOverlay $isOpen 10
+  $o.drawer_open = [ordered]@{ seconds = $r1[2]; exstyle = $(if ($r1[1]) { $r1[1].ExStyle } else { '' }); size = $(if ($r1[1]) { "$($r1[1].Width)x$($r1[1].Height)" } else { '' }); events_sent = $sent }
+  Check 'drawer: Ctrl+Shift+O opens it (takes the mouse: no WS_EX_TRANSPARENT, no WS_EX_NOACTIVATE)' $r1[0] "after $($r1[2]) s; exstyle $($o.drawer_open.exstyle), $($o.drawer_open.size); SendInput injected $sent of 6"
+  $fgOpen = [Fp]::Foreground()
+  $o.drawer_open.foreground_is_app = ($fgOpen[1] -ne 0 -and @([Fp]::Tree($root) | Where-Object { $_.Pid -eq $fgOpen[1] }).Count -gt 0)
+  Write-Host "Drawer open: the overlay has the foreground: $($o.drawer_open.foreground_is_app)"
+  $drawerUp = Measure-Tree $root $seconds 'drawer_open'
+  $drawerUp.tree = TreeInfo $root
+  $o.drawer = $drawerUp
+  Check 'drawer open: peak private WS' ($drawerUp.peak_private_ws_mb -le $overlayMb) "$($drawerUp.peak_private_ws_mb) MB (avg $($drawerUp.avg_private_ws_mb)) <= $overlayMb (overlay_in_game)"
+  Check 'drawer open: peak private bytes' ($drawerUp.peak_private_bytes_mb -le $overlayMb) "$($drawerUp.peak_private_bytes_mb) MB (avg $($drawerUp.avg_private_bytes_mb)) <= $overlayMb (overlay_in_game)"
+  $sent = [Fp]::Keys([uint16[]]@($VK_CTRL, $VK_SHIFT, $VK_O))
+  $r2 = WaitOverlay $isClosed 10
+  $o.drawer_closed_seconds = $r2[2]
+  Check 'drawer: Ctrl+Shift+O again closes it (click-through, never activated, drawn)' $r2[0] "after $($r2[2]) s; exstyle $(if ($r2[1]) { $r2[1].ExStyle } else { 'none' }), alpha $(if ($r2[1]) { $r2[1].Alpha } else { '' })"
+  Start-Sleep -Milliseconds 500
+  $fgClosed = [Fp]::Foreground()
+  if ($standInHad) {
+    Check 'drawer: closing hands the foreground back to the game window' ($fgClosed[0] -eq $standInHwnd) "foreground hwnd $($fgClosed[0]) (stand-in $standInHwnd)"
+  } else {
+    Write-Host "Stand-in was not in the foreground before the drawer opened (foreground $($fgBeforeDrawer[0])); hand-back not checked"
+  }
+  [void][Fp]::Keys([uint16[]]@($VK_CTRL, $VK_SHIFT, $VK_O))
+  $r3 = WaitOverlay $isOpen 10
+  [void][Fp]::Keys([uint16[]]@($VK_ESC))
+  $r4 = WaitOverlay $isClosed 10
+  Check 'drawer: Escape closes it' ($r3[0] -and $r4[0]) "opened after $($r3[2]) s, closed by Escape after $($r4[2]) s"
+
   Stop-Process -Id $game.Id -Force
   $game.WaitForExit()
   $killClock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -669,6 +752,12 @@ try {
   $o.gone_seconds = [Math]::Round($killClock.Elapsed.TotalSeconds, 1)
   if ($app.HasExited) { throw "app exited when the overlay closed (code $($app.ExitCode))" }
   Check 'overlay: window and WebView2 gone after the game exits' $gone "after $($o.gone_seconds) s (timeout 30 s)"
+  $hkGone = $false
+  while ($killClock.Elapsed.TotalSeconds -lt 30) {
+    if (@(Names $root | Where-Object { $_ -eq 'asop-hotkeys' }).Count -eq 0) { $hkGone = $true; break }
+    Start-Sleep -Milliseconds 250
+  }
+  Check 'hotkeys: asop-hotkeys thread gone after the game exits' $hkGone "after $([Math]::Round($killClock.Elapsed.TotalSeconds, 1)) s; named threads: $(@(Names $root | Where-Object { $_ -like 'asop-*' }) -join ', ')"
   while ($killClock.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 100 }
   $afterOverlay = Measure-Tree $root $seconds 'after_overlay'
   $afterOverlay.tree = TreeInfo $root
@@ -710,7 +799,7 @@ if ($env:GITHUB_STEP_SUMMARY) {
   if ($r.Contains('idle')) { $rows.Add($r.idle) }
   if ($r.Contains('cycles')) { foreach ($cy in $r.cycles) { foreach ($k in 'open', 'after_close') { if ($cy.Contains($k)) { $rows.Add($cy[$k]) } } } }
   if ($r.Contains('game')) { foreach ($k in 'in_game', 'after_exit') { if ($r.game.Contains($k)) { $rows.Add($r.game[$k]) } } }
-  if ($r.Contains('overlay')) { foreach ($k in 'up', 'after') { if ($r.overlay.Contains($k)) { $rows.Add($r.overlay[$k]) } } }
+  if ($r.Contains('overlay')) { foreach ($k in 'up', 'drawer', 'after') { if ($r.overlay.Contains($k)) { $rows.Add($r.overlay[$k]) } } }
   foreach ($p in $rows) {
     $md.Add("| $($p.label) | $($p.peak_private_ws_mb) | $($p.avg_private_ws_mb) | $($p.peak_private_bytes_mb) | $($p.avg_private_bytes_mb) | $($p.cpu_percent_one_core) | $($p.max_processes) | $($p.tree.webview2) |")
   }
@@ -719,7 +808,7 @@ if ($env:GITHUB_STEP_SUMMARY) {
   $md.Add('|---|---|---|')
   foreach ($c in $checks) { $md.Add("| $($c.name) | $(if ($c.ok) { 'PASS' } else { '**FAIL**' }) | $($c.detail) |") }
   $md.Add('')
-  $md.Add("Overall: **$(if ($r.pass) { 'PASS' } else { 'FAIL' })**. Exe size $($r.exe_size_mb) MB. $($r.cycles_planned) open/close cycles. The 'open_N' rows are 3 s samples with the window up and are not held to the tray budget. 'in_game' (fake game, Game.log growing 50 lines/s, overlay switched off) is held to CPU <= $GameCpuMax % and <= $GameMbMax MB; 'after_game_exit' to the tray budget. 'overlay_in_game' (overlay switched on, window up) is held to <= $overlayMb MB (``overlay_in_game``); 'after_overlay' to the tray budget.")
+  $md.Add("Overall: **$(if ($r.pass) { 'PASS' } else { 'FAIL' })**. Exe size $($r.exe_size_mb) MB. $($r.cycles_planned) open/close cycles. The 'open_N' rows are 3 s samples with the window up and are not held to the tray budget. 'in_game' (fake game, Game.log growing 50 lines/s, overlay switched off) is held to CPU <= $GameCpuMax % and <= $GameMbMax MB; 'after_game_exit' to the tray budget. 'overlay_in_game' (overlay switched on, window up) and 'drawer_open' (drawer opened by Ctrl+Shift+O) are held to <= $overlayMb MB (``overlay_in_game``); 'after_overlay' to the tray budget.")
   $md -join "`n" | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 }
 

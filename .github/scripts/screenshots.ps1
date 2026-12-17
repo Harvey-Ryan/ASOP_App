@@ -29,6 +29,13 @@
   items are drawn, in the theme) and the bottom eighth of the window, where
   no item is, matches what lies behind it (see-through, not a black box).
 
+  The overlay drawer too (`<theme>-drawer.png`, Phase 2b): Ctrl+Shift+O is
+  sent with SendInput while the overlay is up, and the (now bigger) window
+  is copied 3 s later. Checked when the drawer is part of the build
+  (ui/dist/overlay.html holds id="drawer"): its most common colour is the
+  theme's --bg or --surface, the theme's --accent appears, and it holds more
+  than 40 distinct colours.
+
 .PARAMETER Exe  Path to the ui-demo exe.
 .PARAMETER Out  Folder for the PNG files.
 #>
@@ -51,6 +58,17 @@ public static class Shot {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }
+  [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  public static uint Keys(params ushort[] vks) {
+    var list = new System.Collections.Generic.List<INPUT>();
+    foreach (var vk in vks) { var i = new INPUT(); i.type = 1; i.u.ki.wVk = vk; list.Add(i); }
+    for (int k = vks.Length - 1; k >= 0; k--) { var i = new INPUT(); i.type = 1; i.u.ki.wVk = vks[k]; i.u.ki.dwFlags = 2; list.Add(i); }
+    return SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+  }
   public static IntPtr Find(string title) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
@@ -133,7 +151,9 @@ function Same-Bottom([System.Drawing.Bitmap]$a, [System.Drawing.Bitmap]$b) {
   $same / $all
 }
 
-$overlayBuilt = Test-Path (Join-Path $PSScriptRoot '../../ui/dist/overlay.html')
+$overlayPage = Join-Path $PSScriptRoot '../../ui/dist/overlay.html'
+$overlayBuilt = Test-Path $overlayPage
+$drawerBuilt = $overlayBuilt -and ((Get-Content -Raw $overlayPage) -match 'id="drawer"')
 $views = 'home', 'events', 'jobs', 'market', 'loot', 'notices', 'settings', 'sos', 'party'
 $failed = @()
 try {
@@ -202,6 +222,24 @@ try {
     $bmp = Shot-Rect $r
     $file = Join-Path $Out "$theme-overlay.png"
     $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
+    # The drawer: opened with its hotkey, the window grows.
+    $sent = [Shot]::Keys([uint16[]]@(0x11, 0x10, 0x4F))
+    Start-Sleep -Seconds 3
+    $dr = New-Object Shot+RECT
+    [void][Shot]::GetWindowRect($h, [ref]$dr)
+    $dbmp = Shot-Rect $dr
+    $dfile = Join-Path $Out "$theme-drawer.png"
+    $dbmp.Save($dfile, [System.Drawing.Imaging.ImageFormat]::Png)
+    $dst = Stats $dbmp (ThemeVar $theme 'accent')
+    $dline = "saved {0} ({1}x{2}, SendInput {3} of 6); most common #{4} (bg #{5} / surface #{6}), accent pixels {7}, distinct colours {8}" -f $dfile, $dbmp.Width, $dbmp.Height, $sent, $dst.Top, (ThemeVar $theme 'bg'), (ThemeVar $theme 'surface'), $dst.Accent, $dst.Distinct
+    $dbmp.Dispose()
+    if ($drawerBuilt) {
+      $dok = ($dst.Top -eq (ThemeVar $theme 'bg') -or $dst.Top -eq (ThemeVar $theme 'surface')) -and $dst.Accent -gt 0 -and $dst.Distinct -gt 40
+      Write-Host "$dline -> $(if ($dok) { 'ok' } else { 'FAIL' })"
+      if (-not $dok) { $failed += "$theme/drawer (picture check)" }
+    } else {
+      Write-Host "$dline (the drawer is not in this build: picture kept, not checked)"
+    }
     Stop-App
     Start-Sleep -Seconds 1
     $behind = Shot-Rect $r

@@ -56,9 +56,20 @@
 //! click-through, then shown with `SW_SHOWNOACTIVATE`. Every toast the hub
 //! shows also goes to its banner (area, title and body only) over ONE
 //! channel the overlay page opens; nothing is sent to the main window. Its
-//! capability (`capabilities/overlay.json`) allows only `overlay_layout` and
-//! `overlay_subscribe`; the main window reads and sets the overlay settings
+//! capability (`capabilities/overlay.json`) allows `overlay_layout`,
+//! `overlay_subscribe` and the drawer's commands (below); the main window reads and sets the overlay settings
 //! (`get_overlay`, `set_overlay`).
+//!
+//! In-game hotkeys and drawer (core `hotkeys`, `actionmaps`): ONE thread
+//! (`asop-hotkeys`) registers the drawer and SOS keys with Windows while the
+//! game runs with the overlay on, and is stopped with the overlay and on
+//! Quit. The drawer key makes the overlay take the mouse (and the focus,
+//! handed back to the game on close); its page may then read events, loot,
+//! trades, jobs, SOS calls and the party, sign up or withdraw, say "on my
+//! way" and answer a party invite (`capabilities/overlay.json`). The SOS key
+//! arms on the first press and sends on a second within 3 s, in Rust only.
+//! The main window reads and sets the bindings (`get_hotkeys`, `set_hotkey`;
+//! refused when the game's own actionmaps.xml uses the same keys).
 //!
 //! Reset and removal (core `cleanup`, `settings`): Settings -> "Reset to
 //! defaults" (`reset_settings`) puts every setting back as it was on first
@@ -82,6 +93,8 @@
 
 use asop_core::asop::Client;
 use asop_core::notify::{parse_activation, Activation, Fanout, Fetch, Hub, Sink};
+use asop_core::actionmaps;
+use asop_core::hotkeys::{self, Binding, HotkeyAction, HotkeyService, HotkeysView, KeyState, SosArm, SosPress};
 use asop_core::overlay::{self, BannerSink, Layout, MonitorArea, MonitorView, OverlayPush, OverlayView};
 use asop_core::party::{Party, PartyConfig, PartyPanel};
 use asop_core::sos::{HelpPanel, LiveSource, Sos, SosConfig, SosDraft};
@@ -98,6 +111,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 use tauri::ipc::Channel;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -199,6 +213,9 @@ fn start_removal(app: &AppHandle) {
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(s) = h.try_state::<Arc<Sos>>() {
             s.party().stop();
+        }
+        if let Some(k) = h.try_state::<Arc<Keys>>() {
+            k.svc.stop();
         }
         if let Some(g) = h.try_state::<Arc<GameServices>>() {
             g.shutdown();
@@ -452,12 +469,266 @@ struct OverlayState {
     game_running: AtomicBool,
     building: AtomicBool,
     banner: Arc<BannerSink>,
+    /// The drawer is open: `Some(window that had the foreground when it
+    /// opened)`, handed back when it closes.
+    drawer: Mutex<Option<isize>>,
+    /// The SOS key's arm/confirm state.
+    sos_arm: Mutex<SosArm>,
 }
 
-/// Run [`sync_overlay`] on the main thread (windows are made there).
+impl OverlayState {
+    fn new(banner: Arc<BannerSink>) -> Self {
+        Self { game_running: AtomicBool::new(false), building: AtomicBool::new(false), banner, drawer: Mutex::new(None), sos_arm: Mutex::new(SosArm::default()) }
+    }
+    fn drawer_open(&self) -> bool {
+        self.drawer.lock().map(|d| d.is_some()).unwrap_or(false)
+    }
+}
+
+/// Run [`sync_overlay`] on the main thread (windows are made there), and
+/// [`sync_hotkeys`] on the blocking pool: the hotkeys follow the overlay.
 fn request_overlay_sync(app: &AppHandle) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || sync_overlay(&h));
+    let h = app.clone();
+    tauri::async_runtime::spawn_blocking(move || sync_hotkeys(&h));
+}
+
+// ── In-game hotkeys (Phase 2b) ──────────────────────────────────────────────
+
+/// The ONE hotkey service, and a lock that runs one [`sync_hotkeys`] at a
+/// time (each reads the state anew, so the last one wins).
+struct Keys {
+    svc: HotkeyService,
+    sync: Mutex<()>,
+}
+
+/// The channel folders whose key bindings are checked: the running game's
+/// channel if known, else every channel folder of the install.
+fn game_channels(app: &AppHandle, running_only: bool) -> Option<Vec<(&'static str, std::path::PathBuf)>> {
+    let g = app.try_state::<Arc<GameServices>>()?;
+    let root = g.root()?;
+    let all = game::channel_dirs(&root);
+    if running_only {
+        if let Some(c) = g.presence().status().game.channel {
+            let only: Vec<_> = all.iter().filter(|(n, _)| n.eq_ignore_ascii_case(&c)).cloned().collect();
+            if !only.is_empty() {
+                return Some(only);
+            }
+        }
+    }
+    Some(all)
+}
+
+/// Make the hotkey thread match the game and the overlay switch: running
+/// (with the settings' bindings, minus any the game itself uses) while the
+/// game runs with the overlay on, stopped otherwise. Blocking pool only
+/// (reads the game's actionmaps.xml).
+fn sync_hotkeys(app: &AppHandle) {
+    let (Some(st), Some(settings), Some(keys)) = (app.try_state::<Arc<OverlayState>>(), app.try_state::<AppSettings>(), app.try_state::<Arc<Keys>>()) else { return };
+    let _one = keys.sync.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(s) = settings_now(&settings) else { return };
+    let want = overlay::wanted(&s.overlay, st.game_running.load(Ordering::SeqCst)) && REMOVING.get().is_none();
+    if !want {
+        keys.svc.stop();
+        if let Ok(mut a) = st.sos_arm.lock() {
+            a.reset();
+        }
+        return;
+    }
+    let channels = game_channels(app, true).unwrap_or_default();
+    let list: Vec<(HotkeyAction, Binding, Option<String>)> = HotkeyAction::BINDABLE
+        .into_iter()
+        .filter_map(|a| {
+            let b = s.hotkeys.binding(a)?;
+            Some((a, b, actionmaps::clash_in(&channels, &b).map(|(_, action)| action)))
+        })
+        .collect();
+    if let Err(e) = keys.svc.start(&list) {
+        eprintln!("hotkeys: could not start: {e}");
+    }
+}
+
+/// A hotkey was pressed (on the hotkey thread: hand off at once).
+fn on_hotkey(app: &AppHandle, a: HotkeyAction) {
+    match a {
+        HotkeyAction::Drawer | HotkeyAction::Close => {
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || set_drawer(&h, if a == HotkeyAction::Close { Some(false) } else { None }));
+        }
+        HotkeyAction::Sos => sos_hotkey(app),
+    }
+}
+
+/// CI only (`ui-demo`): a line on stderr the workflow waits for.
+#[cfg(feature = "ui-demo")]
+fn demo_signal(line: &str) {
+    eprintln!("demo-hotkey: {line}");
+}
+#[cfg(not(feature = "ui-demo"))]
+fn demo_signal(_: &str) {}
+
+/// Open (`Some(true)`), close (`Some(false)`) or toggle (`None`) the
+/// overlay drawer. Main thread only.
+///
+/// Open: the window grows to the drawer, takes the mouse
+/// (`set_ignore_cursor_events(false)`) and the keyboard (focusable, brought
+/// to the foreground), the page is told, and Escape is registered. The
+/// window that had the foreground (the game) is recorded. Close: the
+/// reverse, and the foreground goes back to that window if the overlay
+/// still has it (never taken from a window the player switched to).
+fn set_drawer(app: &AppHandle, want: Option<bool>) {
+    let (Some(st), Some(settings), Some(keys)) = (app.try_state::<Arc<OverlayState>>(), app.try_state::<AppSettings>(), app.try_state::<Arc<Keys>>()) else { return };
+    let Some(w) = app.get_webview_window(overlay::LABEL) else {
+        if let Ok(mut d) = st.drawer.lock() {
+            *d = None;
+        }
+        return;
+    };
+    let Ok(s) = settings_now(&settings) else { return };
+    let Ok(mut d) = st.drawer.lock() else { return };
+    let open = want.unwrap_or(d.is_none());
+    if open == d.is_some() {
+        return;
+    }
+    #[cfg(windows)]
+    let hwnd = w.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    if open {
+        #[cfg(windows)]
+        let prev = overlay::foreground_window();
+        #[cfg(not(windows))]
+        let prev = 0;
+        *d = Some(prev);
+        drop(d);
+        place_overlay(app, &w, &s.overlay, true);
+        if let Err(e) = w.set_ignore_cursor_events(false).and_then(|_| w.set_focusable(true)) {
+            eprintln!("overlay: drawer could not take the mouse: {e}");
+        }
+        #[cfg(windows)]
+        if !overlay::set_foreground(hwnd) {
+            eprintln!("overlay: drawer opened without the foreground");
+        }
+        st.banner.push(&OverlayPush::Drawer { open: true });
+        keys.svc.set_escape(true);
+        demo_signal("drawer open");
+    } else {
+        let prev = d.take().unwrap_or(0);
+        drop(d);
+        st.banner.push(&OverlayPush::Drawer { open: false });
+        // Never leave a window that catches clicks: if this fails, the
+        // overlay goes (it is rebuilt at the next game start).
+        if let Err(e) = w.set_focusable(false).and_then(|_| w.set_ignore_cursor_events(true)) {
+            eprintln!("overlay: drawer could not be made click-through again: {e}");
+            let _ = w.destroy();
+            return;
+        }
+        #[cfg(windows)]
+        {
+            overlay::relayer(hwnd);
+            let fg = overlay::foreground_window();
+            if prev != 0 && prev != hwnd && (fg == hwnd || fg == 0) && !overlay::set_foreground(prev) {
+                eprintln!("overlay: the foreground could not be handed back");
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = prev;
+        place_overlay(app, &w, &s.overlay, false);
+        keys.svc.set_escape(false);
+        demo_signal("drawer closed");
+    }
+}
+
+/// The SOS key: first press arms (the banner says so, with the real
+/// binding), a second press within 3 s sends through the same two steps as
+/// the window's button (`prepare`, then `send` with its token): kind plain,
+/// place, system and game server from the Game.log, never the in-game name
+/// (the window's "share my in-game name" box starts unticked and is not
+/// saved). With a call already open, ASOP takes it as an update ("again").
+fn sos_hotkey(app: &AppHandle) {
+    let (Some(st), Some(settings), Some(sos)) = (app.try_state::<Arc<OverlayState>>(), app.try_state::<AppSettings>(), app.try_state::<Arc<Sos>>()) else { return };
+    let key = settings_now(&settings).map(|s| s.hotkeys.sos).unwrap_or_default();
+    let press = st.sos_arm.lock().map(|mut a| a.press(Instant::now())).unwrap_or(SosPress::Busy);
+    match press {
+        SosPress::Busy => {}
+        SosPress::Armed => {
+            st.banner.push(&OverlayPush::Sos { state: "armed", text: hotkeys::sos_armed_text(&key), seconds: overlay::SOS_ARMED_SECONDS });
+            demo_signal("sos armed");
+        }
+        SosPress::Send => {
+            st.banner.push(&OverlayPush::Sos { state: "sending", text: "Sending your SOS...".into(), seconds: overlay::BANNER_SECONDS });
+            let (st, sos, h) = (st.inner().clone(), sos.inner().clone(), app.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                let r = sos.prepare(false).and_then(|d| sos.send(&d.token, "", &d.place, "", false));
+                if let Ok(mut a) = st.sos_arm.lock() {
+                    a.done();
+                }
+                let (state, text) = match r {
+                    Ok(done) => ("sent", done.message),
+                    Err(e) => ("failed", format!("SOS not sent: {}", e.message)),
+                };
+                demo_signal(&format!("sos {state}"));
+                st.banner.push(&OverlayPush::Sos { state, text, seconds: overlay::BANNER_SECONDS });
+                if let Some(slot) = h.try_state::<PushSlot>() {
+                    slot.send(Push::Refetch { areas: vec!["sos"] });
+                }
+            });
+        }
+    }
+}
+
+/// Settings' Hotkeys block.
+fn hotkeys_view(app: &AppHandle, s: &Settings) -> HotkeysView {
+    let keys = app.try_state::<Arc<Keys>>();
+    let items = HotkeyAction::BINDABLE
+        .into_iter()
+        .map(|a| {
+            let state = keys.as_ref().map_or(KeyState::Off, |k| k.svc.state(a));
+            hotkeys::item(a, s.hotkeys.get(a).unwrap_or_default(), &state)
+        })
+        .collect();
+    let note = if game_channels(app, false).is_some() { hotkeys::CLASH_NOTE } else { hotkeys::NO_GAME_NOTE };
+    HotkeysView { items, note: note.to_owned() }
+}
+
+/// Main window: the hotkeys and whether each works.
+#[tauri::command]
+fn get_hotkeys(app: AppHandle, settings: State<'_, AppSettings>) -> UiResult<HotkeysView> {
+    let s = settings_now(&settings)?;
+    Ok(hotkeys_view(&app, &s))
+}
+
+/// Main window: set one hotkey (`which`: `drawer` or `sos`). Refused if it
+/// does not parse, is the other key, or the game binds the same keys (in
+/// any channel's actionmaps.xml, read-only). Re-registers at once while the
+/// game runs.
+#[tauri::command]
+async fn set_hotkey(which: String, binding: String, app: AppHandle) -> UiResult<HotkeysView> {
+    let a = HotkeyAction::parse_bindable(&which).ok_or_else(UiError::invalid)?;
+    let b = Binding::parse(&binding).map_err(|e| UiError { code: "invalid", message: e.to_string() })?;
+    let h = app.clone();
+    let clash = blocking(move || Ok(actionmaps::clash_in(&game_channels(&h, false).unwrap_or_default(), &b))).await?;
+    if let Some((channel, action)) = clash {
+        return Err(UiError { code: "clash", message: format!("{} ({channel})", hotkeys::clash_text(&b.to_string(), &action)) });
+    }
+    let settings = app.state::<AppSettings>();
+    let s = save_settings(&settings, |s| {
+        s.set_hotkey(a, &b.to_string()).map(|_| ()).map_err(|e| match e {
+            asop_core::settings::SettingsError::SameHotkey => UiError { code: "same", message: "The drawer and SOS keys must differ.".into() },
+            other => UiError { code: "invalid", message: other.to_string() },
+        })
+    })?;
+    request_overlay_sync(&app);
+    Ok(hotkeys_view(&app, &s))
+}
+
+/// Overlay window: close the drawer (its Close button; Escape and the
+/// drawer key go through the hotkey thread).
+#[tauri::command]
+fn overlay_drawer_close(window: tauri::Window, app: AppHandle) -> UiResult<()> {
+    from_overlay(&window)?;
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || set_drawer(&h, Some(false)));
+    Ok(())
 }
 
 /// Make the overlay window match the game and the switch: build it, move it
@@ -474,8 +745,9 @@ fn sync_overlay(app: &AppHandle) {
             }
         }
         (true, Some(w)) => {
-            place_overlay(app, &w, &s.overlay);
-            st.banner.push(&OverlayPush::Layout { layout: Layout::of(&s.theme, &s.overlay) });
+            let drawer = st.drawer_open();
+            place_overlay(app, &w, &s.overlay, drawer);
+            st.banner.push(&OverlayPush::Layout { layout: Layout::of(&s.theme, &s.overlay, &s.hotkeys) });
         }
         (true, None) => build_overlay(app, &st, &s.overlay),
         (false, None) => {}
@@ -519,7 +791,7 @@ fn build_overlay(app: &AppHandle, st: &OverlayState, o: &OverlaySettings) {
         let _ = w.destroy();
         return;
     }
-    place_overlay(app, &w, o);
+    place_overlay(app, &w, o, false);
     #[cfg(windows)]
     match w.hwnd() {
         Ok(h) => {
@@ -539,15 +811,16 @@ fn build_overlay(app: &AppHandle, st: &OverlayState, o: &OverlaySettings) {
     sync_overlay(app);
 }
 
-/// Move and size the overlay onto its monitor (physical pixels, clamped).
-fn place_overlay(app: &AppHandle, w: &WebviewWindow, o: &OverlaySettings) {
+/// Move and size the overlay onto its monitor (physical pixels, clamped);
+/// bigger while the drawer is open.
+fn place_overlay(app: &AppHandle, w: &WebviewWindow, o: &OverlaySettings, drawer: bool) {
     let monitors = app.available_monitors().unwrap_or_default();
     let primary = app.primary_monitor().ok().flatten();
     let pi = primary.and_then(|p| monitors.iter().position(|m| m.position() == p.position() && m.size() == p.size()));
     let Some(i) = overlay::pick_monitor(o.monitor, monitors.len(), pi) else { return };
     let m = &monitors[i];
     let area = MonitorArea { x: m.position().x, y: m.position().y, width: m.size().width, height: m.size().height, scale: m.scale_factor() };
-    let r = overlay::place(o, &area);
+    let r = if drawer { overlay::place_drawer(o, &area) } else { overlay::place(o, &area) };
     // Position first: crossing to a monitor of another DPI resizes the window.
     if let Err(e) = w.set_position(PhysicalPosition::new(r.x, r.y)).and_then(|_| w.set_size(PhysicalSize::new(r.width, r.height))) {
         eprintln!("overlay: could not be placed: {e}");
@@ -601,7 +874,7 @@ fn from_overlay(window: &tauri::Window) -> UiResult<()> {
 fn overlay_layout(window: tauri::Window, settings: State<'_, AppSettings>) -> UiResult<Layout> {
     from_overlay(&window)?;
     let s = settings_now(&settings)?;
-    Ok(Layout::of(&s.theme, &s.overlay))
+    Ok(Layout::of(&s.theme, &s.overlay, &s.hotkeys))
 }
 
 /// Overlay window: the channel for banner items and look changes. Dropped
@@ -994,7 +1267,10 @@ fn main() {
             get_overlay,
             set_overlay,
             overlay_layout,
-            overlay_subscribe
+            overlay_subscribe,
+            get_hotkeys,
+            set_hotkey,
+            overlay_drawer_close
         ])
         // The window and its web view are destroyed on close: drop what was
         // held for it (the update channel, the server tags).
@@ -1003,6 +1279,12 @@ fn main() {
             if window.label() == overlay::LABEL && matches!(event, WindowEvent::Destroyed) {
                 if let Some(st) = window.try_state::<Arc<OverlayState>>() {
                     st.banner.close();
+                    if let Ok(mut d) = st.drawer.lock() {
+                        *d = None;
+                    }
+                }
+                if let Some(k) = window.try_state::<Arc<Keys>>() {
+                    k.svc.set_escape(false);
                 }
             }
             if window.label() == MAIN_WINDOW && matches!(event, WindowEvent::Destroyed) {
@@ -1084,8 +1366,16 @@ fn main() {
 
             // In-game overlay: built and destroyed on the game watcher's own
             // start/stop events (handed to the main thread).
-            let ov = Arc::new(OverlayState { game_running: AtomicBool::new(false), building: AtomicBool::new(false), banner });
+            let ov = Arc::new(OverlayState::new(banner));
             app.manage(ov.clone());
+            // Hotkeys: ONE thread while the game runs with the overlay on
+            // (started and stopped with the overlay, see sync_hotkeys).
+            let pressed = app.handle().clone();
+            let to_settings = slot.clone();
+            app.manage(Arc::new(Keys {
+                svc: HotkeyService::new(hotkeys::system(), move |a| on_hotkey(&pressed, a), move || to_settings.send(Push::Refetch { areas: vec!["settings"] })),
+                sync: Mutex::new(()),
+            }));
             let on_game = app.handle().clone();
             let flag = ov.clone();
             services.add_game_listener(move |running| {
@@ -1218,6 +1508,10 @@ fn main() {
         // Leaving: stop the watcher; a running game is reported stopped, so
         // presence takes back its "in game" before the process ends.
         RunEvent::Exit => {
+            // The hotkeys go first: nothing registered outlives the app.
+            if let Some(k) = app.try_state::<Arc<Keys>>() {
+                k.svc.stop();
+            }
             if let Some(g) = app.try_state::<Arc<GameServices>>() {
                 g.shutdown();
             }

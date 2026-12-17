@@ -139,6 +139,10 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/screenshots.ps1 -Exe target/release/asop-player.exe -Out screenshots
 
+      - name: Hotkey proof (CI only, ui-demo build: SOS key arms then sends, lapses, drawer key and Escape)
+        shell: pwsh
+        run: ./.github/scripts/hotkey_check.ps1 -Exe target/release/asop-player.exe
+
       - name: Toast proof (CI only, ui-demo build shows the demo SOS calls as Windows toasts)
         shell: pwsh
         run: ./.github/scripts/toast_check.ps1 -Exe target/release/asop-player.exe -Out screenshots

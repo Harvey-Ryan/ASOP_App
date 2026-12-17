@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by hand for the asop-core tests: the shape of the game's
+     actionmaps.xml, with made-up bindings. Not a game file. -->
+<ActionMaps version="1" optionsVersion="2" rebindVersion="2" profileName="default">
+ <ActionProfiles version="1" optionsVersion="2" rebindVersion="2" profileName="default">
+  <deviceoptions name="Joystick  {00000000-0000-0000-0000-000000000000}">
+   <option input="x" deadzone="0.05"/>
+  </deviceoptions>
+  <options type="keyboard" instance="1" Product="Keyboard  {6F1D2B61-D5A0-11CF-BFC7-444553540000}"/>
+  <modifiers />
+  <actionmap name="spaceship_general">
+   <action name="v_toggle_quantum_mode">
+    <rebind input="kb1_lctrl+lshift+o"/>
+   </action>
+   <action name="v_eject">
+    <rebind input="kb1_ralt+y" multiTap="2"/>
+   </action>
+   <action name="v_unbound_thing">
+    <rebind input="kb1_ "/>
+   </action>
+  </actionmap>
+  <actionmap name="spaceship_targeting">
+   <action name="v_target_cycle_pinned_fwd">
+    <rebind activationMode="press" input="kb1_lalt+f9"/>
+    <rebind input="js1_button3"/>
+   </action>
+   <!-- <action name="commented_out"><rebind input="kb1_lctrl+lshift+s"/></action> -->
+   <action name='v_single_quoted'>
+    <rebind input='kb1_rctrl+lalt+7'/>
+   </action>
+   <action name="v_numpad_only">
+    <rebind input="kb1_np_1"/>
+   </action>
+   <action name="v_plain_key">
+    <rebind input="kb1_s"/>
+   </action>
+  </actionmap>
+ </ActionProfiles>
+</ActionMaps>
