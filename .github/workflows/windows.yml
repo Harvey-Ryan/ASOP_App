@@ -9,7 +9,9 @@ permissions:
   contents: read
 concurrency:
   group: windows-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a PR or phase branch replaces its older run; every
+  # commit on main keeps its own build (players download main's builds).
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   CARGO_TERM_COLOR: always
   CARGO_DENY_VERSION: 0.22.3

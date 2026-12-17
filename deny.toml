@@ -58,7 +58,17 @@ highlight = "all"
 workspace-default-features = "allow"
 external-default-features = "allow"
 deny = []
-skip = []
+# Known duplicates, all pulled in by Tauri's own crates (checked Dec 17, 2026,
+# cargo-deny output in the Windows CI log). Listed by exact version so any
+# NEW duplicate still warns. Remove an entry once upstream converges.
+skip = [
+  { crate = "getrandom@0.2.17", reason = "tauri-utils pins the 0.2 line" },
+  { crate = "getrandom@0.3.4", reason = "ring/rand side of the tree; 0.4 is the newest" },
+  { crate = "miniz_oxide@0.8.9", reason = "png (tauri-codegen, build time only)" },
+  { crate = "syn@2.0.119", reason = "derive macros (build time only) not yet on syn 3" },
+  { crate = "windows-link@0.2.1", reason = "parking_lot_core and the windows 0.62 crates" },
+  { crate = "windows-sys@0.61.2", reason = "asop-core's own Win32 calls; moving to 0.101 is a dependency change for the maintainer" },
+]
 skip-tree = []
 
 [sources]
