@@ -10,12 +10,15 @@
 //! is known, plus one Game.log reader and one presence thread only while the
 //! game runs; and the party's ([`party`]): one heartbeat thread only while
 //! the player is in a party; and the hotkeys' ([`hotkeys`]): one thread
-//! only while the game runs with the overlay on.
+//! only while the game runs with the overlay on; and the mining reader's
+//! ([`mining`]): one thread only while the game runs with its switch on and
+//! an area picked.
 //!
 //! `unsafe` is denied everywhere except `auth::credman` (Credential Manager),
 //! `winsys` (the watcher's and reader's kernel32 calls, and showing the
 //! overlay window without activating it, the drawer's foreground hand-back),
-//! `hotkey_win` (`RegisterHotKey` and the hotkey thread's message queue) and
+//! `hotkey_win` (`RegisterHotKey` and the hotkey thread's message queue),
+//! `mining_win` (the mining reader's screen copy and OCR) and
 //! `toast` (one
 //! registry write naming the app for Windows notifications, and the deletes
 //! that remove it again), Windows only.
@@ -32,6 +35,7 @@ pub mod eventclock;
 pub mod game;
 pub mod gamelog;
 pub mod hotkeys;
+pub mod mining;
 pub mod jobs;
 pub mod modules;
 pub mod net;
@@ -56,6 +60,9 @@ pub mod toast;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod hotkey_win;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod mining_win;
 
 #[cfg(test)]
 mod contract_check;

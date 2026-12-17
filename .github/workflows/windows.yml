@@ -143,6 +143,10 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/hotkey_check.ps1 -Exe target/release/asop-player.exe
 
+      - name: Mining reader proof (CI only, ui-demo build; stand-in HUD read by OCR, thread lifecycle, CPU and memory with the reader on)
+        shell: pwsh
+        run: ./.github/scripts/mining_check.ps1 -Exe target/release/asop-player.exe -Budget budget.json
+
       - name: Toast proof (CI only, ui-demo build shows the demo SOS calls as Windows toasts)
         shell: pwsh
         run: ./.github/scripts/toast_check.ps1 -Exe target/release/asop-player.exe -Out screenshots

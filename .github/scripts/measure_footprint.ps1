@@ -584,6 +584,8 @@ try {
   Check 'overlay off: no WebView2 in game' ($inGame.tree.webview2 -eq 0) "$($inGame.tree.webview2) msedgewebview2.exe in tree"
   $offNames = Names $root
   Check 'overlay off: no hotkey thread in game' (@($offNames | Where-Object { $_ -eq 'asop-hotkeys' }).Count -eq 0) "named threads: $(@($offNames | Where-Object { $_ -like 'asop-*' }) -join ', ')"
+  # Phase 2c: the mining reader is off by default (no switch, no area).
+  Check 'mining switch off: no asop-mining thread in game' (@($offNames | Where-Object { $_ -eq 'asop-mining' }).Count -eq 0) "named threads: $(@($offNames | Where-Object { $_ -like 'asop-*' }) -join ', ')"
   $g.lines_written = (Receive-Job -Wait $writer | Select-Object -Last 1)
   Remove-Job $writer -Force
   $writer = $null

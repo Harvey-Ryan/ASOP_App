@@ -188,12 +188,14 @@ pub struct Layout {
     pub drawer_key: String,
     /// The SOS key, for the page's hints.
     pub sos_key: String,
+    /// The mining reader's key, for the page's hints.
+    pub mining_key: String,
 }
 
 impl Layout {
     /// The layout for these settings.
     pub fn of(theme: &str, o: &OverlaySettings, keys: &HotkeySettings) -> Self {
-        Self { theme: theme.to_owned(), opacity: o.opacity, seconds: BANNER_SECONDS, drawer_key: keys.drawer.clone(), sos_key: keys.sos.clone() }
+        Self { theme: theme.to_owned(), opacity: o.opacity, seconds: BANNER_SECONDS, drawer_key: keys.drawer.clone(), sos_key: keys.sos.clone(), mining_key: keys.mining.clone() }
     }
 }
 
@@ -229,6 +231,20 @@ pub enum OverlayPush {
         text: String,
         /// How long to show it.
         seconds: u32,
+    },
+    /// The mining reader's state changed (new reading, switched, error):
+    /// the drawer's Mining panel shows it. The number and its matches
+    /// only; never pixels.
+    Mining {
+        /// What the panel shows.
+        mining: crate::mining::MiningView,
+    },
+    /// Picking the mining area: `open` = the page shows the translucent
+    /// layer and takes a drag over the whole window (now the monitor);
+    /// closed = back to banner or drawer.
+    Pick {
+        /// Picking now.
+        open: bool,
     },
 }
 
@@ -490,8 +506,11 @@ mod tests {
         let l = Layout::of("toad", &OverlaySettings { opacity: 55, ..OverlaySettings::default() }, &HotkeySettings::default());
         assert_eq!(
             serde_json::to_value(OverlayPush::Layout { layout: l }).unwrap(),
-            serde_json::json!({"type":"layout","layout":{"theme":"toad","opacity":55,"seconds":BANNER_SECONDS,"drawerKey":"Ctrl+Shift+O","sosKey":"Ctrl+Shift+S"}})
+            serde_json::json!({"type":"layout","layout":{"theme":"toad","opacity":55,"seconds":BANNER_SECONDS,"drawerKey":"Ctrl+Shift+O","sosKey":"Ctrl+Shift+S","miningKey":"Ctrl+Shift+M"}})
         );
+        assert_eq!(serde_json::to_value(OverlayPush::Pick { open: true }).unwrap(), serde_json::json!({"type":"pick","open":true}));
+        let m = crate::mining::MiningView { enabled: true, region: None, hotkey: "Ctrl+Shift+M".into(), running: false, last: None, problem: None };
+        assert_eq!(serde_json::to_value(OverlayPush::Mining { mining: m }).unwrap()["type"], "mining");
         assert_eq!(serde_json::to_value(OverlayPush::Drawer { open: true }).unwrap(), serde_json::json!({"type":"drawer","open":true}));
         let sos = OverlayPush::Sos { state: "armed", text: crate::hotkeys::sos_armed_text("Ctrl+Shift+S"), seconds: SOS_ARMED_SECONDS };
         assert_eq!(serde_json::to_value(sos).unwrap(), serde_json::json!({"type":"sos","state":"armed","text":"Press Ctrl+Shift+S again within 3 s to send.","seconds":3}));

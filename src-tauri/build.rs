@@ -60,6 +60,10 @@ const COMMANDS: &[&str] = &[
     "get_hotkeys",
     "set_hotkey",
     "overlay_drawer_close",
+    "get_mining",
+    "set_mining",
+    "mining_pick",
+    "overlay_mining",
 ];
 
 fn main() {

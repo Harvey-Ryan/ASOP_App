@@ -105,8 +105,8 @@ fn run(shared: &Shared, ready: mpsc::Sender<u32>) {
             _ => {}
         }
     }
-    for id in 1..=3 {
-        unregister(id);
+    for a in crate::hotkeys::HotkeyAction::ALL {
+        unregister(a.id());
     }
 }
 

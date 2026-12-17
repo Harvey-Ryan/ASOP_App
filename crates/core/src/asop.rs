@@ -28,6 +28,11 @@ use ureq::Agent;
 
 /// Largest JSON answer read (tab answers are a few kB).
 const MAX_BODY: u64 = 4 * 1024 * 1024;
+/// ASOP's public mining data (`/api/game-tools/mining`, outside the
+/// desktop contract): rocks, places, lasers and modules, sent uncompressed.
+pub const MINING_PATH: &str = "/api/game-tools/mining";
+/// Largest mining answer read.
+const MAX_MINING_BODY: u64 = 12 * 1024 * 1024;
 /// Whole-call limit for ordinary calls.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Connect limit.
@@ -357,6 +362,25 @@ impl Client {
             Ok(bytes) => classify_token_answer(status, &bytes),
             Err(_) => PollResponse::Transient,
         }
+    }
+
+    // ── Public game data (no token) ──────────────────────────────────────────
+
+    /// `GET /api/game-tools/mining` (ASOP's public game tools, not under
+    /// `/api/desktop`; no sign-in, so no token is sent): the rock signatures
+    /// for the mining reader. Same host, allowlist and TLS as every call;
+    /// plain JSON (no compression is compiled in). Only `signatures` is kept.
+    pub fn mining(&self) -> Result<Vec<crate::mining::RockSignature>, ApiError> {
+        let raw = format!("{}{MINING_PATH}", self.origin);
+        let url = self.allow.check(&raw)?.to_string();
+        let req = http::Request::builder().method(http::Method::GET).uri(url).header("Accept", "application/json");
+        let mut resp = self.agent.run(req.body(()).map_err(|_| ApiError::BadInput)?).map_err(transport_error)?;
+        let status = resp.status().as_u16();
+        let bytes = resp.body_mut().with_config().limit(MAX_MINING_BODY).read_to_vec().map_err(transport_error)?;
+        if !(200..300).contains(&status) {
+            return Err(status_error(status, &bytes));
+        }
+        crate::mining::parse_mining(&bytes).map_err(|_| ApiError::BadResponse)
     }
 
     // ── Account ──────────────────────────────────────────────────────────────
@@ -691,6 +715,25 @@ mod tests {
         let req = mock.request(0);
         assert!(req.starts_with("GET /api/desktop/guilds HTTP/1.1\r\n"), "{req}");
         assert!(req.contains(&format!("authorization: Bearer {FAKE}\r\n")) || req.contains(&format!("Authorization: Bearer {FAKE}\r\n")), "{req}");
+    }
+
+    #[test]
+    fn mining_data_is_public_and_kept_to_signatures() {
+        let body = std::str::from_utf8(include_bytes!("testdata/mining.json")).unwrap();
+        let mock = MockServer::start(vec![Reply::json(200, body), Reply::json(503, r#"{"success":false,"error":"x"}"#), Reply::json(200, "{}")]);
+        let c = Client::for_loopback(mock.port());
+        let sigs = c.mining().unwrap();
+        assert_eq!(sigs.len(), 9);
+        let req = mock.request(0);
+        assert!(req.starts_with("GET /api/game-tools/mining HTTP/1.1\r\n"), "{req}");
+        // No token, no cookie: it is a public route.
+        assert!(!req.to_ascii_lowercase().contains("authorization"), "{req}");
+        assert!(!req.to_ascii_lowercase().contains("cookie"), "{req}");
+        assert!(matches!(c.mining(), Err(ApiError::Refused { status: 503, .. })));
+        assert!(matches!(c.mining(), Err(ApiError::BadResponse)));
+        // Another host is refused before any socket.
+        let off = Client::for_test("https://evil.example", Allowlist::loopback_for_tests(mock.port()));
+        assert!(matches!(off.mining(), Err(ApiError::Blocked(_))));
     }
 
     #[test]

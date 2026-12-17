@@ -119,3 +119,21 @@ The actionmaps.xml clash check is a small bounded scanner in
 
 `unsafe` is allowed in one more Windows-only module,
 `crates/core/src/hotkey_win.rs` (each call with a `SAFETY:` note).
+
+## Phase 2c: mining signature reader (`crates/core`)
+
+No new crate, npm package, host or process (maintainer-approved: extra
+features of the existing `windows` / `windows-sys` crates only).
+`Cargo.lock` does not change.
+
+| Crate | Version | New features | Used for |
+|---|---|---|---|
+| `windows-sys` | =0.61.2 (already direct) | `Win32_Graphics_Gdi`, `Win32_System_Com` | `GetDC`, `CreateCompatibleDC`, `CreateDIBSection`, `BitBlt`, `GdiFlush`, `SelectObject`, `DeleteObject`, `DeleteDC`, `ReleaseDC`: copying the picked screen area (and nothing else) into one DIB; `CoInitializeEx` / `CoUninitialize`: the reader thread joins COM's multithreaded apartment for its WinRT calls. |
+| `windows` | =0.62.2 (already direct) | `Media_Ocr`, `Graphics_Imaging`, `Storage_Streams`, `Globalization` | Windows' own text reader (`OcrEngine`), the `SoftwareBitmap` it reads, the `DataWriter` buffer the pixels go into, and the en-US `Language` fallback. `IAsyncOperation::join` comes from `windows-future`, already in the tree through `windows`. |
+
+The rock list comes from ASOP's public `GET /api/game-tools/mining` on the
+one allowed host, through the existing `asop::Client` (no token sent). It is
+not part of the desktop OpenAPI contract, so it is not in `asop::ROUTES`.
+
+`unsafe` is allowed in one more Windows-only module,
+`crates/core/src/mining_win.rs` (each call with a `SAFETY:` note).

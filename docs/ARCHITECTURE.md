@@ -261,6 +261,75 @@ subscribe to core services. A module that is switched off holds nothing.
   armed, sent, lapsed; signals on stderr only under `feature = "ui-demo"`),
   `screenshots.ps1` (drawer pictures).
 
+## Mining signature reader (Phase 2c)
+
+- What it does: reads the radar signature number the game shows on a
+  mining scan from a small screen area the player picked, with Windows'
+  own text reader (OCR), and says what it can be ("Signature 3,170:
+  2 x Quantanium (Lyria, Wala)"), only while its switch is on and the game
+  runs. **Nothing leaves the PC**: no pixels, no reading. Nothing is
+  written to disk but the settings.
+- Settings (`settings.mining`, schema 1 with defaults: off, no area):
+  `enabled` and `region` (`mining::Region`: monitor index, x, y, w, h in
+  physical pixels of that monitor; 16 x 8 to 1600 x 600). A bad area is
+  forgotten on load and refused on save. Hotkey `mining` (default
+  **Ctrl+Shift+M**) in `settings.hotkeys`, same rules as the others (all
+  three must differ, clash check against the game's actionmaps.xml); it is
+  registered by the existing hotkey thread, so it works while the overlay
+  is on.
+- **The thread** (`crates/core/src/mining.rs`, `asop-mining`, ONE): exists
+  only while the game runs AND the switch is on AND an area is set on a
+  monitor that exists (`sync_mining` in `main.rs`, run with the overlay's
+  sync on the game watcher's start/stop events, the switch, the area, reset
+  and removal; stopped and joined on Quit). Every 750 ms
+  (`mining::READ_EVERY`) it copies the area (GDI `BitBlt` from the screen
+  DC into one DIB: works for borderless windowed; exclusive full screen may
+  give black) and hashes it (FNV-1a); an unchanged picture is not read.
+  A changed one is prepared (brightest channel, Otsu cut, dark on white,
+  scaled 1-3x to about 40 px text) and read by `Windows.Media.Ocr`
+  (`TryCreateFromUserProfileLanguages`, else en-US). The number is the
+  longest 3-6 digit run after separators (`,` `.` space `'`) are joined
+  and OCR letter slips fixed (`mining::parse_number`). A new number is
+  reported once. Windows code (`mining_win.rs`, `unsafe` with `SAFETY:`
+  notes) runs on that thread only; Windows' OCR does its async work on the
+  OS thread pool.
+- Errors (no OCR language, capture failure) go to the banner once and end
+  the thread; it is not started again until the player switches it on
+  again, picks an area, or the game starts again.
+- **Rock list**: ASOP's public `GET /api/game-tools/mining` (no token, same
+  host, allowlist and TLS as every call; `asop::Client::mining`), asked on
+  the reader thread when it starts, kept in memory for the session, asked
+  again at most once a day. Only `signatures` is kept. If it cannot be
+  loaded the banner says so once and readings show without matches.
+- **Matching** (`mining::match_signature`, ASOP's `matchSignature` as ASOP
+  RockCrawler ports it): `count` rocks of one signature, 1 to the rock's
+  `maxCluster` (8 when unknown); rock types sharing a signature are one
+  hit; fewest rocks first. Tested against a synthetic fixture
+  (`crates/core/src/testdata/mining.json`; never game data).
+- **Output**: a banner item (area `mining`) only when the reading changes,
+  and the drawer's Mining panel (`OverlayPush::Mining`: switch, area, key,
+  last reading, problem). The main window gets "fetch `settings` again" (its Mining reader block).
+- **Picking the area**: from Settings ("Pick the area", `mining_pick`) or
+  the drawer; only while the overlay is up (the game runs). The drawer
+  opens and the overlay window grows over its whole monitor
+  (`OverlayState::picking`); the page shows a see-through layer
+  (`OverlayPush::Pick`), the player drags a box, and the page sends it in
+  CSS pixels; Rust scales it by the monitor's DPI into a `Region` of the
+  overlay's monitor (`mining::region_from_drag`). Escape (the drawer's
+  Escape key) cancels.
+- **IPC**: main window `get_mining`, `set_mining` (switch, forget the
+  area), `mining_pick`. Overlay: ONE command, `overlay_mining` (`status`,
+  `toggle`, `pick`, `pickDone`, `pickCancel`), refused in Rust from any
+  window not labelled `overlay`.
+- Proof: `.github/scripts/mining_check.ps1` (ui-demo build, fake game,
+  stand-in HUD window drawing "3,170" then "16,300" inside the area; the
+  thread exists only while the game runs, readings and matches, CPU of the
+  tree over 60 s under 2 % of one core (script constant, not yet in
+  `budget.json`), memory within `overlay_in_game`, the mining key turns it
+  off and on, gone after the game exits); `measure_footprint.ps1`: no
+  `asop-mining` thread in game with the switch off. Signals on stderr only
+  under `feature = "ui-demo"`.
+
 ## Reset and clean removal
 
 - Settings -> **Reset to defaults** (`reset_settings`): every setting back to

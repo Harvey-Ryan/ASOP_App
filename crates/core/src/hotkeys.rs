@@ -215,11 +215,15 @@ pub enum HotkeyAction {
     Sos,
     /// Escape while the drawer is open: close it.
     Close,
+    /// Switch the mining reader on or off (Phase 2c).
+    Mining,
 }
 
 impl HotkeyAction {
     /// The player's bindable actions, in the order Settings lists them.
-    pub const BINDABLE: [HotkeyAction; 2] = [HotkeyAction::Drawer, HotkeyAction::Sos];
+    pub const BINDABLE: [HotkeyAction; 3] = [HotkeyAction::Drawer, HotkeyAction::Sos, HotkeyAction::Mining];
+    /// Every action (each has its own hotkey id).
+    pub const ALL: [HotkeyAction; 4] = [HotkeyAction::Drawer, HotkeyAction::Sos, HotkeyAction::Close, HotkeyAction::Mining];
 
     /// Wire name (`drawer`, `sos`, `close`).
     pub fn as_str(self) -> &'static str {
@@ -227,6 +231,7 @@ impl HotkeyAction {
             Self::Drawer => "drawer",
             Self::Sos => "sos",
             Self::Close => "close",
+            Self::Mining => "mining",
         }
     }
 
@@ -241,6 +246,7 @@ impl HotkeyAction {
             Self::Drawer => "Open or close the overlay drawer",
             Self::Sos => "SOS (press twice within 3 s)",
             Self::Close => "Close the drawer",
+            Self::Mining => "Mining reader on/off",
         }
     }
 
@@ -250,12 +256,13 @@ impl HotkeyAction {
             Self::Drawer => 1,
             Self::Sos => 2,
             Self::Close => 3,
+            Self::Mining => 4,
         }
     }
 
     /// The action for a `RegisterHotKey` id.
     pub fn from_id(id: i32) -> Option<Self> {
-        [Self::Drawer, Self::Sos, Self::Close].into_iter().find(|a| a.id() == id)
+        Self::ALL.into_iter().find(|a| a.id() == id)
     }
 }
 
@@ -340,7 +347,7 @@ impl Shared {
     /// `unregister(id)` for every id; record the results and tell the app.
     /// Runs on the hotkey thread.
     pub fn register_all(&self, mut unregister: impl FnMut(i32), mut register: impl FnMut(i32, u8, u32) -> bool) {
-        for a in [HotkeyAction::Drawer, HotkeyAction::Sos, HotkeyAction::Close] {
+        for a in HotkeyAction::ALL {
             unregister(a.id());
         }
         let results: Vec<(HotkeyAction, bool)> = self.wanted().into_iter().map(|w| (w.action, register(w.action.id(), w.mods, w.vk))).collect();
@@ -513,7 +520,7 @@ pub struct HotkeyItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HotkeysView {
-    /// Drawer, then SOS.
+    /// Drawer, SOS, then the mining reader.
     pub items: Vec<HotkeyItem>,
     /// What the clash check covers.
     pub note: String,
@@ -687,7 +694,7 @@ pub(crate) mod tests {
 
     #[test]
     fn action_ids_round_trip() {
-        for a in [HotkeyAction::Drawer, HotkeyAction::Sos, HotkeyAction::Close] {
+        for a in HotkeyAction::ALL {
             assert_eq!(HotkeyAction::from_id(a.id()), Some(a));
             assert!(a.id() > 0);
         }

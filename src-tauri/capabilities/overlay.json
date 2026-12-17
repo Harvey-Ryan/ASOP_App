@@ -1,6 +1,6 @@
 {
   "identifier": "overlay",
-  "description": "In-game overlay window (exists only while the game runs and the overlay switch is on): read its own look (theme, banner opacity, seconds an item stays, the hotkeys' names) and open one channel for banner items (area, title and body of the toasts the hub shows; no ids), look changes, the drawer opening/closing and the SOS key's state. The drawer (open only by the player's hotkey): read events, loot, market trades, jobs, SOS calls and the party of the selected server; the player's own quick actions: sign up for an event or withdraw, say 'on my way' to an SOS, answer a party invite; close the drawer. Nothing else: no sign-in or sign-out, no settings writes, no reset or removal, no SOS send (only the SOS hotkey in Rust sends), no SOS update or cancel, no waitlists, jobs or loot picks, no party create/join/leave or leader actions, no core plugins, no shell, fs or http.",
+  "description": "In-game overlay window (exists only while the game runs and the overlay switch is on): read its own look (theme, banner opacity, seconds an item stays, the hotkeys' names) and open one channel for banner items (area, title and body of the toasts the hub shows; no ids), look changes, the drawer opening/closing and the SOS key's state. The drawer (open only by the player's hotkey): read events, loot, market trades, jobs, SOS calls and the party of the selected server; the player's own quick actions: sign up for an event or withdraw, say 'on my way' to an SOS, answer a party invite; close the drawer; the mining reader through one command (its status and last reading, switch it on/off, pick its screen area on the overlay itself). Nothing else: no sign-in or sign-out, no settings writes, no reset or removal, no SOS send (only the SOS hotkey in Rust sends), no SOS update or cancel, no waitlists, jobs or loot picks, no party create/join/leave or leader actions, no core plugins, no shell, fs or http.",
   "local": true,
   "windows": [
     "overlay"
@@ -18,6 +18,7 @@
     "allow-sos-status",
     "allow-sos-on-my-way",
     "allow-party-status",
-    "allow-party-answer"
+    "allow-party-answer",
+    "allow-overlay-mining"
   ]
 }
