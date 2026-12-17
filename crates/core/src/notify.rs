@@ -11,7 +11,7 @@
 //! Switches ([`Alerts`], one per area): SOS calls (`sos`) are on by default
 //! and work with every other switch off; switching `sos` off silences them.
 //! Jobs, market (except `trade.request` alerts that come with an
-//! events/loot fetch), roles and org notices have no live signal from ASOP
+//! events/loot fetch) and org notices have no live signal from ASOP
 //! yet, so they cannot alert without polling, which the app does not do.
 //!
 //! What a toast may say: only what the window shows anyway (names, the kind
@@ -366,7 +366,7 @@ mod tests {
     }
 
     fn off() -> Alerts {
-        Alerts { events: false, jobs: false, market: false, loot: false, roles: false, notices: false, sos: false, party: false, allies: false }
+        Alerts { events: false, jobs: false, market: false, loot: false, notices: false, sos: false, party: false, allies: false }
     }
 
     fn hub(a: Alerts) -> (Hub, Arc<Shown>) {
@@ -390,7 +390,7 @@ mod tests {
         assert!(hb.help_toasts(&help).is_empty(), "once per call");
         assert_eq!(hb.wanted(&Notice { kinds: vec![NoticeKind::Help] }), [Fetch::Help]);
         // Everything else on, SOS off: silent, and no fetch for help.
-        let (hb, _) = hub(Alerts { sos: false, allies: false, ..Alerts { events: true, jobs: true, market: true, loot: true, roles: true, notices: true, ..off() } });
+        let (hb, _) = hub(Alerts { sos: false, allies: false, ..Alerts { events: true, jobs: true, market: true, loot: true, notices: true, ..off() } });
         assert!(hb.help_toasts(&help).is_empty());
         assert!(hb.wanted(&Notice { kinds: vec![NoticeKind::Help] }).is_empty());
         // Defaults: SOS on.

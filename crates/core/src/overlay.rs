@@ -400,7 +400,7 @@ mod tests {
     }
 
     fn off() -> Alerts {
-        Alerts { events: false, jobs: false, market: false, loot: false, roles: false, notices: false, sos: false, party: false, allies: false }
+        Alerts { events: false, jobs: false, market: false, loot: false, notices: false, sos: false, party: false, allies: false }
     }
 
     #[derive(Default)]

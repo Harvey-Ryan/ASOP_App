@@ -143,8 +143,9 @@ subscribe to core services. A module that is switched off holds nothing.
   blocking pool; toasts go by the per-area switches. `sos` (default on) works
   with every other switch off; switching it off silences SOS. Toasts say only
   what the window shows; never ids, tokens, shards, in-game names or vitals.
-  Jobs, market, roles and org notices have no live signal from ASOP, so they
-  do not alert (no polling).
+  Jobs, market and org notices have no live signal from ASOP, so they do
+  not alert (no polling). The Roles alert switch was removed (Ryan, Dec 17);
+  a settings file that still has `alerts.roles` loads and drops it on save.
 - `crates/core/src/toast.rs` (Windows): WinRT toasts through the `windows`
   crate; one HKCU value names the app (`ASOP.Player`). A click opens the
   window on the area's view; "On my way" answers the call.
