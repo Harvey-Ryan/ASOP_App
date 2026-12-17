@@ -92,7 +92,9 @@
 //!   with 0 when everything is gone, 1 if anything is left.
 
 use asop_core::asop::Client;
-use asop_core::notify::{parse_activation, Activation, Fanout, Fetch, Hub, Sink};
+use asop_core::notify::{Fanout, Fetch, Hub, Sink};
+#[cfg(windows)]
+use asop_core::notify::{parse_activation, Activation};
 use asop_core::actionmaps;
 use asop_core::hotkeys::{self, Binding, HotkeyAction, HotkeyService, HotkeysView, KeyState, SosArm, SosPress};
 use asop_core::mining::{self, Drag, MiningEvent, MiningService, MiningView, Reading};
@@ -1483,6 +1485,7 @@ fn main_page(view: Option<&'static str>) -> String {
 }
 
 /// What a toast click asked for (checked by `parse_activation`).
+#[cfg(windows)]
 fn on_toast_click(app: &AppHandle, cell: &LiveCell, arg: &str) {
     let Some(a) = parse_activation(arg) else { return };
     let view = match a {

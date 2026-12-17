@@ -1,5 +1,5 @@
 // Settings: per-area alert switches, Show as Offline, the in-game overlay
-// and its hotkeys, theme, reset to defaults and remove from this PC.
+// and its hotkeys, the mining reader, theme, reset to defaults and remove from this PC.
 import { button, el } from "../dom";
 import * as ipc from "../ipc";
 import { defineView, notice, section, type Ctx } from "../kit";
@@ -10,16 +10,18 @@ interface SettingsData {
   presence: ipc.PresenceStatus | null;
   overlay: ipc.OverlayView | null;
   hotkeys: ipc.HotkeysView | null;
+  mining: ipc.MiningView | null;
 }
 
 async function load(): Promise<SettingsData> {
-  const [alerts, presence, overlay, hotkeys] = await Promise.all([
+  const [alerts, presence, overlay, hotkeys, mining] = await Promise.all([
     ipc.getAlerts().catch(() => null),
     ipc.presenceSettings().catch(() => null),
     ipc.getOverlay().catch(() => null),
     ipc.getHotkeys().catch(() => null),
+    ipc.getMining().catch(() => null),
   ]);
-  return { alerts, presence, overlay, hotkeys };
+  return { alerts, presence, overlay, hotkeys, mining };
 }
 
 /** An on/off switch (role="switch"): Space or Enter toggles it. */
@@ -174,6 +176,38 @@ function hotkeysSettings(view: ipc.HotkeysView): HTMLElement {
   return box;
 }
 
+/** The mining reader: switch, area (pick on the overlay, forget), its key, the last reading. */
+function miningSettings(view: ipc.MiningView, ctx: Ctx): HTMLElement {
+  const area = view.region ? `Monitor ${view.region.monitor + 1}: ${view.region.w} × ${view.region.h} px at ${view.region.x}, ${view.region.y}` : "No area picked yet.";
+  const state = view.running ? "Reading now." : view.enabled ? "On: it reads while the game runs and an area is picked." : "Off.";
+  const pick = button("Pick the area", () => ctx.run("mining-pick", () => ipc.pickMiningArea()), "btn", { "data-key": "mining-pick" });
+  const forget = view.region
+    ? button("Forget the area", () => ctx.run("mining-forget", async () => {
+        await ipc.setMining(view.enabled, true);
+        return { message: "The area is forgotten." };
+      }), "btn", { "data-key": "mining-forget" })
+    : null;
+  const last = view.last
+    ? el("div", {}, el("p", { cls: "switch-label" }, `Last reading: ${view.last.text}`), el("p", { cls: "meta" }, view.last.summary))
+    : el("p", { cls: "meta" }, "No reading yet this session.");
+  return el(
+    "div",
+    { cls: "card settings-list" },
+    toggle(
+      "mining-on",
+      "Read the mining scan number",
+      "Reads the signature number from the area you pick, with Windows' own text reader, only while this is on and the game runs. Nothing leaves your PC.",
+      view.enabled,
+      (on) => ipc.setMining(on).then((v) => v.enabled),
+    ),
+    el("div", { cls: "setting setting-wrap" }, el("div", {}, el("p", {}, "Area"), el("p", { cls: "meta" }, area)), el("span", { cls: "confirm" }, pick, forget)),
+    ctx.result("mining-pick"),
+    ctx.result("mining-forget"),
+    el("div", { cls: "setting" }, el("div", {}, el("p", {}, "Hotkey"), el("p", { cls: "meta" }, `${view.hotkey} switches it on or off in game (change it under Hotkeys).`))),
+    el("div", { cls: "setting" }, el("div", {}, el("p", {}, "Status"), el("p", { cls: "meta" }, view.problem ?? state)), last),
+  );
+}
+
 /**
  * Two-step button for a reset or removal: the first press asks, the second
  * (danger style) does it, Cancel puts it back.
@@ -305,7 +339,13 @@ function render(d: SettingsData, ctx: Ctx): Node {
       "Hotkeys",
       null,
       d.hotkeys ? hotkeysSettings(d.hotkeys) : el("p", { cls: "empty" }, "Hotkey settings are unavailable."),
-      notice("The drawer key opens the overlay's drawer (Escape closes it). The SOS key sends an SOS only when pressed twice within 3 seconds.", "info"),
+      notice("The drawer key opens the overlay's drawer (Escape closes it). The SOS key sends an SOS only when pressed twice within 3 seconds. The mining key switches the mining reader on or off.", "info"),
+    ),
+    section(
+      "Mining reader",
+      null,
+      d.mining ? miningSettings(d.mining, ctx) : el("p", { cls: "empty" }, "Mining reader settings are unavailable."),
+      notice("Pick the area while the game runs: the overlay covers your screen and you drag a box around the scan number. Works with the game in borderless windowed mode.", "info"),
     ),
     section("Theme", null, grid),
     section("Reset and remove", null, resetAndRemove(ctx)),

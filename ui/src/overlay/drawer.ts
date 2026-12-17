@@ -2,7 +2,8 @@
 // the window take the mouse while it is open). Compact read views of the
 // selected server, plus the player's own quick actions the overlay is
 // allowed: sign up for an event or withdraw, "on my way" to an SOS, answer
-// a party invite. Every command here is in src-tauri/capabilities/overlay.json;
+// a party invite, and the mining reader (switch, pick its area, the last
+// reading; one command, `overlay_mining`). Every command here is in src-tauri/capabilities/overlay.json;
 // sign-in, settings, SOS sending (only the SOS hotkey sends, in Rust) and
 // party leader actions are not. No innerHTML: text goes in as text nodes.
 import { invoke } from "@tauri-apps/api/core";
@@ -15,13 +16,14 @@ import type {
   JobItem,
   JobsView,
   LootView,
+  MiningView,
   PartyPanel,
   TradeItem,
   TradesView,
   UiError,
 } from "../app/ipc";
 
-type TabId = "events" | "loot" | "market" | "jobs" | "sos" | "party";
+type TabId = "events" | "loot" | "market" | "jobs" | "sos" | "party" | "mining";
 const TABS: { id: TabId; label: string }[] = [
   { id: "events", label: "Events" },
   { id: "loot", label: "Loot" },
@@ -29,6 +31,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "jobs", label: "Jobs" },
   { id: "sos", label: "SOS" },
   { id: "party", label: "Party" },
+  { id: "mining", label: "Mining" },
 ];
 /** Rows per list: the drawer is a glance, the main window has the rest. */
 const ROWS = 6;
@@ -57,6 +60,7 @@ const status = h("p", "drawer-status");
 const tabBar = h("nav", "drawer-tabs");
 let current: TabId = "events";
 let hint = "";
+let miningKey = "";
 
 /** A button that runs `act`, shows its answer and reloads the tab. */
 function action(label: string, act: () => Promise<Done>, cls = "dbtn"): HTMLButtonElement {
@@ -166,7 +170,41 @@ async function party(): Promise<HTMLElement> {
   return list(rows, "You are not in a party.");
 }
 
-const VIEWS: Record<TabId, () => Promise<HTMLElement>> = { events, loot, market, jobs, sos, party };
+function miningPanel(v: MiningView): HTMLElement {
+  const box = h("div", null);
+  const state = v.running ? "Reading the scan number." : v.enabled ? "On, waiting for the game and an area." : "Off.";
+  box.append(h("p", "drow-meta", `Mining reader: ${state}`));
+  if (v.last) {
+    box.append(h("p", "mining-value", `Signature ${v.last.text}`));
+    const rows = v.last.hits.map((x) => {
+      const names = x.rocks.length === 1 ? x.rocks[0] : x.rocks.join(", ");
+      const what = x.method === "salvage" ? "salvage" : names;
+      return row(`${x.count} × ${what}`, x.places.join(", "));
+    });
+    box.append(list(rows, v.last.noData ? "The rock list is not loaded, so there is no match." : "No known rock adds up to this."));
+  } else {
+    box.append(empty("No reading yet. Point your scanner at rocks."));
+  }
+  if (v.problem) box.append(h("p", "drawer-hint", v.problem));
+  const toggle = action(v.enabled ? "Switch off" : "Switch on", async () => {
+    const n = await invoke<MiningView>("overlay_mining", { action: "toggle", area: null });
+    return { message: n.enabled ? "Mining reader on." : "Mining reader off." };
+  }, v.enabled ? "dbtn dbtn-quiet" : "dbtn");
+  const pick = h("button", "dbtn dbtn-quiet", v.region ? "Pick the area again" : "Pick the area");
+  pick.type = "button";
+  pick.addEventListener("click", () => {
+    invoke("overlay_mining", { action: "pick", area: null }).catch((e) => say(errText(e)));
+  });
+  box.append(h("div", "mining-actions", toggle, pick));
+  box.append(h("p", "drawer-hint", `${miningKey || "The mining key"} switches it on or off in game. It reads only the area you pick, on this PC; nothing is sent.`));
+  return box;
+}
+
+async function mining(): Promise<HTMLElement> {
+  return miningPanel(await invoke<MiningView>("overlay_mining", { action: "status", area: null }));
+}
+
+const VIEWS: Record<TabId, () => Promise<HTMLElement>> = { events, loot, market, jobs, sos, party, mining };
 
 let seq = 0;
 async function load(tab: TabId): Promise<void> {
@@ -198,9 +236,15 @@ export function initDrawer(): void {
   root.replaceChildren(head, body, status);
 }
 
-/** The drawer key's name, for the hints. */
-export function setDrawerHint(sosKey: string): void {
+/** The keys' names, for the hints. */
+export function setDrawerHint(sosKey: string, mining: string): void {
   hint = sosKey;
+  miningKey = mining;
+}
+
+/** The reader changed: redraw the Mining tab if it is showing. */
+export function setMiningView(v: MiningView): void {
+  if (current === "mining" && !root.hidden) body.replaceChildren(miningPanel(v));
 }
 
 /** Show or hide the drawer (the app says when). Opening loads the current tab. */

@@ -414,7 +414,7 @@ export const setOverlay = (overlay: OverlaySettings) => call<OverlayView>("set_o
 // ── In-game hotkeys ──────────────────────────────────────────────────────────
 
 export interface HotkeyItem {
-  id: "drawer" | "sos";
+  id: "drawer" | "sos" | "mining";
   label: string;
   binding: string;
   /** off: the game is not running (keys exist only in game with the overlay on). */
@@ -427,7 +427,47 @@ export interface HotkeysView {
 }
 export const getHotkeys = () => call<HotkeysView>("get_hotkeys");
 /** Refused with code "clash" (the game uses it), "same" or "invalid". */
-export const setHotkey = (which: "drawer" | "sos", binding: string) => call<HotkeysView>("set_hotkey", { which, binding });
+export const setHotkey = (which: HotkeyItem["id"], binding: string) => call<HotkeysView>("set_hotkey", { which, binding });
+
+// ── Mining signature reader ─────────────────────────────────────────────────
+
+/** The area the reader reads: physical pixels of one monitor. */
+export interface MiningRegion {
+  monitor: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export interface MiningHit {
+  count: number;
+  each: number;
+  method: "ship" | "roc" | "hand" | "salvage" | string;
+  rocks: string[];
+  places: string[];
+}
+export interface MiningReading {
+  value: number;
+  /** "3,170" */
+  text: string;
+  hits: MiningHit[];
+  /** "2 × Quantanium (Lyria, Wala)" */
+  summary: string;
+  noData: boolean;
+}
+export interface MiningView {
+  enabled: boolean;
+  region: MiningRegion | null;
+  hotkey: string;
+  /** Reading now (the game runs, switch on, area set). */
+  running: boolean;
+  last: MiningReading | null;
+  problem: string | null;
+}
+export const getMining = () => call<MiningView>("get_mining");
+export const setMining = (enabled: boolean, forgetArea = false) => call<MiningView>("set_mining", { enabled, forgetArea });
+/** Start picking the area on the overlay (only while the game runs). */
+export const pickMiningArea = () => call<Done>("mining_pick");
 
 // ── Reset and removal ────────────────────────────────────────────────────────
 

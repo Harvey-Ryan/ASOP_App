@@ -205,6 +205,84 @@ body.drawer-open .banner {
   min-height: 18px;
 }
 
+/* The Mining tab: the last reading, big. */
+.mining-value {
+  margin: 4px 0 0;
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.mining-actions {
+  display: flex;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+/* Picking the mining area: the window covers the monitor; a see-through
+   layer takes the drag, the box shows it, the panel says what to do. */
+.picker {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+.picker[hidden] {
+  display: none;
+}
+
+body.picking .drawer,
+body.picking .banner {
+  visibility: hidden;
+}
+
+.pick-layer {
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+  opacity: 0.35;
+  cursor: crosshair;
+}
+
+.pick-box {
+  position: absolute;
+  border: 2px solid var(--accent);
+  background: transparent;
+  pointer-events: none;
+}
+
+.pick-box[hidden] {
+  display: none;
+}
+
+.pick-panel {
+  position: absolute;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  padding: 8px 12px;
+}
+
+.pick-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.pick-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
 @keyframes item-in {
   from {
     transform: translateY(-6px);
