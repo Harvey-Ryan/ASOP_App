@@ -127,7 +127,15 @@ subscribe to core services. A module that is switched off holds nothing.
 - `crates/core/src/party.rs`: while the player is in a party, ONE heartbeat
   thread (`PUT /desktop/party/beat`, every `beatMs`, 5-30 s) carries `away`
   only. It is the app's only periodic timer and exists only in a party; it
-  stops on leave, end, taken out, sign-out, a refused beat and Quit. Members
+  stops on leave, end, taken out, sign-out (which also leaves the party,
+  token still valid), a refused beat and Quit.
+- `crates/core/src/eventclock.rs`: "event starting" toasts. ASOP's
+  `event.starting` alert opens 15 minutes before a yes sign-up's start and
+  no stream notice says so, so ONE one-shot timer thread sleeps until the
+  next such moment (on ASOP's `serverNow`, capped at 6 h) and then asks for
+  alerts. It exists only while signed in, with Events alerts on and a yes
+  sign-up ahead; the list (`GET /desktop/events`) is re-read on sign-in, on
+  an Events notice and when the Events switch changes. No polling. Members
   reach the window by a per-process reference, never their Discord id.
 - `crates/core/src/notify.rs`: ONE hub. Alert-stream notices become at most
   one fetch per kind (a burst collapses into one more), run on Tauri's
