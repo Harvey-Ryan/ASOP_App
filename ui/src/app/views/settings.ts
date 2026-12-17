@@ -1,6 +1,6 @@
 // Settings: per-area alert switches, Show as Offline, the in-game overlay
 // and its hotkeys, the mining reader, theme, reset to defaults and remove from this PC.
-import { button, el } from "../dom";
+import { button, el, icon } from "../dom";
 import * as ipc from "../ipc";
 import { defineView, notice, section, type Ctx } from "../kit";
 import { DEFAULT_THEME, THEMES } from "../../theme/themes";
@@ -24,10 +24,57 @@ async function load(): Promise<SettingsData> {
   return { alerts, presence, overlay, hotkeys, mining };
 }
 
-/** An on/off switch (role="switch"): Space or Enter toggles it. */
-function toggle(id: string, label: string, help: string | null, on: boolean, change: (on: boolean) => Promise<boolean>): HTMLElement {
+/** A circled "i" after a setting's name. Hovering or focusing it shows what the
+ * setting does; a click (or Enter) keeps it open until clicked again, Escape
+ * or a click elsewhere. The text is also the switch's description for screen
+ * readers. */
+function infoTip(id: string, label: string, text: string): { btn: HTMLButtonElement; tip: HTMLElement } {
+  const tipId = `${id}-info`;
+  const tip = el("span", { cls: "info-tip", id: tipId, attrs: { role: "tooltip" } }, text);
+  const btn = el("button", { type: "button", cls: "info-btn", attrs: { "aria-label": `What ${label} does`, "aria-expanded": "false", "aria-controls": tipId } }, icon("info", 16));
+  const close = (): void => {
+    btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("click", outside, true);
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const outside = (e: Event): void => {
+    if (!btn.contains(e.target as Node)) close();
+  };
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") close();
+  };
+  // Escape also hides a tip shown by hover or focus (it stays hidden until
+  // the pointer or focus leaves and comes back).
+  btn.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      btn.dataset.hide = "1";
+      close();
+    }
+  });
+  const show = (): void => void delete btn.dataset.hide;
+  btn.addEventListener("blur", show);
+  btn.addEventListener("mouseleave", show);
+  btn.addEventListener("click", () => {
+    show();
+    if (btn.getAttribute("aria-expanded") === "true") return close();
+    btn.setAttribute("aria-expanded", "true");
+    document.addEventListener("click", outside, true);
+    document.addEventListener("keydown", onKey, true);
+  });
+  return { btn, tip };
+}
+
+/** An on/off switch (role="switch"): Space or Enter toggles it. With `info`,
+ * a circled "i" after the name explains it (see infoTip). */
+function toggle(id: string, label: string, help: string | null, on: boolean, change: (on: boolean) => Promise<boolean>, info?: string): HTMLElement {
   const sw = el("button", { type: "button", cls: "switch", id, attrs: { role: "switch", "aria-checked": String(on) } }, el("span", { cls: "knob" }));
-  const lab = el("label", { cls: "switch-label", htmlFor: id }, label);
+  const name = el("label", { cls: "switch-label", htmlFor: id }, label);
+  let lab: HTMLElement = name;
+  if (info) {
+    const t = infoTip(id, label, info);
+    sw.setAttribute("aria-describedby", t.tip.id);
+    lab = el("span", { cls: "label-line" }, name, t.btn, t.tip);
+  }
   const out = el("span", { cls: "switch-result", attrs: { "aria-live": "polite" } });
   sw.addEventListener("click", () => {
     const next = sw.getAttribute("aria-checked") !== "true";
@@ -287,7 +334,7 @@ function render(d: SettingsData, ctx: Ctx): Node {
         "div",
         { cls: "card settings-list" },
         ...ipc.AREAS.map((a) =>
-          toggle(`alert-${a.id}`, a.label, null, d.alerts![a.id], (on) => ipc.setAlert(a.id, on).then((all) => all[a.id])),
+          toggle(`alert-${a.id}`, a.label, null, d.alerts![a.id], (on) => ipc.setAlert(a.id, on).then((all) => all[a.id]), a.info),
         ),
       )
     : el("p", { cls: "empty" }, "Alert settings are unavailable.");
@@ -326,7 +373,7 @@ function render(d: SettingsData, ctx: Ctx): Node {
     section(
       "Alerts",
       null,
-      el("p", { cls: "meta" }, "Each area stays on while you are signed in; these switches only say whether it alerts you."),
+      el("p", { cls: "meta" }, "Each area stays on while you are signed in; these switches only say whether it alerts you. Alerts show as Windows notifications, and on the in-game overlay when it is on. Hover or click the i for what each one does."),
       alerts,
       notice(
         "SOS calls from org mates alert you even with every other area off; turn that switch off to stop them. Allied calls take effect once ASOP supports allies.",

@@ -370,16 +370,55 @@ export const partyAnswer = (askId: string, yes: boolean) => call<Done>("party_an
 
 // ── Alert switches ───────────────────────────────────────────────────────────
 
+/** Each alert switch, with what it does (the Settings info tip). Keep `info`
+ * true to the code: notify.rs (which alerts each switch lets through) and
+ * ASOP's overlayAlerts.ts (which alerts ASOP sends). */
 export const AREAS = [
-  { id: "events", label: "Events and sign-ups" },
-  { id: "jobs", label: "Crew Board jobs" },
-  { id: "market", label: "Market trades" },
-  { id: "loot", label: "Loot" },
-  { id: "roles", label: "Roles" },
-  { id: "notices", label: "Org notices" },
-  { id: "sos", label: "SOS calls from org mates" },
-  { id: "party", label: "Party invites and requests" },
-  { id: "allies", label: "SOS calls from allied servers" },
+  {
+    id: "events",
+    label: "Events and sign-ups",
+    info: "Alerts you when an event you said Yes to is about to start: from 15 minutes before until 5 minutes after the start. Maybes and events you are not signed up for never alert.",
+  },
+  {
+    id: "jobs",
+    label: "Crew Board jobs",
+    info: "No effect yet: ASOP does not send job alerts to the app. The Crew Board tab works either way.",
+  },
+  {
+    id: "market",
+    label: "Market trades",
+    info: "Alerts you when someone asks to trade for an item you listed, for up to 24 hours after they ask.",
+  },
+  {
+    id: "loot",
+    label: "Loot",
+    info: "Alerts you when loot opens for an event you said Yes to, for up to 2 hours after it opens.",
+  },
+  {
+    id: "roles",
+    label: "Roles",
+    info: "No effect yet: ASOP does not send role alerts to the app.",
+  },
+  {
+    id: "notices",
+    label: "Org notices",
+    info: "No effect yet: org notices show in the Notices tab but do not alert you.",
+  },
+  {
+    id: "sos",
+    label: "SOS calls from org mates",
+    info: "Alerts you when someone in your servers calls for help, and when someone says they are on the way to your own call. Works even with every other switch off.",
+  },
+  {
+    id: "party",
+    label: "Party invites and requests",
+    info: "Alerts you to party invites, to requests to join a private party you lead, and when you are let in, turned down, taken out, or the party ends.",
+  },
+  {
+    id: "allies",
+    label: "SOS calls from allied servers",
+    info: "No effect yet: ASOP does not send allied servers' calls. Once it does, this switch decides whether they alert you.",
+  },
 ] as const;
 export type AreaId = (typeof AREAS)[number]["id"];
 export type Alerts = Record<AreaId, boolean>;
