@@ -24,9 +24,10 @@
   what toasts show). The 'ASOP Overlay' window's rectangle is copied 3 s
   after it appears, then again after the app has ended (what lies behind
   it). Checked when the overlay page is part of the build
-  (ui/dist/overlay.html): the theme's --accent appears (the banner is
-  drawn) and the bottom eighth of the window, where no item is, matches
-  what lies behind it (the window is see-through, not a black box).
+  (ui/dist/overlay.html), with the overlay at 100 % opacity so the theme's
+  colours are drawn unblended: the theme's --surface appears (the banner
+  items are drawn, in the theme) and the bottom eighth of the window, where
+  no item is, matches what lies behind it (see-through, not a black box).
 
 .PARAMETER Exe  Path to the ui-demo exe.
 .PARAMETER Out  Folder for the PNG files.
@@ -182,6 +183,7 @@ try {
       Stop-App
     }
     # The in-game overlay, with the demo SOS calls as banner items.
+    Set-Content -Encoding utf8 -Path $settings -Value ('{"schema_version":1,"theme":"' + $theme + '","overlay":{"enabled":true,"opacity":100}}')
     $h = [IntPtr]::Zero
     for ($try = 1; $try -le 3 -and $h -eq [IntPtr]::Zero; $try++) {
       Start-Sleep -Seconds 1
@@ -203,11 +205,11 @@ try {
     Stop-App
     Start-Sleep -Seconds 1
     $behind = Shot-Rect $r
-    $accent = ThemeVar $theme 'accent'
-    $st = Stats $bmp $accent
+    $surface = ThemeVar $theme 'surface'
+    $st = Stats $bmp $surface
     $same = Same-Bottom $bmp $behind
     $behind.Dispose()
-    $line = "saved {0} ({1}x{2}); accent #{3} pixels sampled: {4}; bottom eighth same as behind: {5:P0}" -f $file, $bmp.Width, $bmp.Height, $accent, $st.Accent, $same
+    $line = "saved {0} ({1}x{2}); surface #{3} pixels sampled: {4}; bottom eighth same as behind: {5:P0}" -f $file, $bmp.Width, $bmp.Height, $surface, $st.Accent, $same
     $bmp.Dispose()
     if ($overlayBuilt) {
       $ok = ($st.Accent -gt 0) -and ($same -ge 0.9)
