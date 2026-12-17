@@ -54,14 +54,6 @@ pub fn set_foreground(hwnd: isize) -> bool {
     crate::winsys::set_foreground(hwnd)
 }
 
-/// Set the layered attributes again (full alpha) after the window has been
-/// made click-through again: Windows does not draw a layered window without
-/// them (Windows only).
-#[cfg(windows)]
-pub fn relayer(hwnd: isize) -> bool {
-    crate::winsys::relayer(hwnd)
-}
-
 /// Whether the overlay window should exist: the game runs and the switch is on.
 pub fn wanted(o: &OverlaySettings, game_running: bool) -> bool {
     o.enabled && game_running
