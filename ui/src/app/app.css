@@ -703,6 +703,59 @@ p {
   color: var(--text);
 }
 
+/* A setting's name with its circled "i" (infoTip in settings.ts). The tip
+   shows on hover or keyboard focus, and stays while the button is pressed
+   open (aria-expanded). */
+.label-line {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: help;
+}
+
+.info-btn:hover,
+.info-btn:focus-visible,
+.info-btn[aria-expanded="true"] {
+  color: var(--accent);
+}
+
+.info-tip {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: 380px;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.info-btn:not([data-hide]):hover + .info-tip,
+.info-btn:not([data-hide]):focus-visible + .info-tip,
+.info-btn[aria-expanded="true"] + .info-tip {
+  display: block;
+}
+
 .switch-result {
   font-size: 13px;
   color: var(--text-muted);
