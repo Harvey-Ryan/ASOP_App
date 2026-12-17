@@ -8,7 +8,9 @@ import "../theme/themes.css";
 import "./overlay.css";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { OVERLAY_FALLBACK, THEMES, applyTheme, type ThemeId } from "../theme/themes";
-import { initDrawer, setDrawerHint, setDrawerOpen } from "./drawer";
+import { initDrawer, setDrawerHint, setDrawerOpen, setMiningView } from "./drawer";
+import { initPicker, setPicking } from "./picker";
+import type { MiningView } from "../app/ipc";
 
 interface Layout {
   theme: string;
@@ -16,6 +18,7 @@ interface Layout {
   seconds: number;
   drawerKey: string;
   sosKey: string;
+  miningKey: string;
 }
 interface Banner {
   area: string;
@@ -27,7 +30,9 @@ type OverlayPush =
   | { type: "banner"; banner: Banner }
   | { type: "layout"; layout: Layout }
   | { type: "drawer"; open: boolean }
-  | { type: "sos"; state: "armed" | "sending" | "sent" | "failed"; text: string; seconds: number };
+  | { type: "sos"; state: "armed" | "sending" | "sent" | "failed"; text: string; seconds: number }
+  | { type: "mining"; mining: MiningView }
+  | { type: "pick"; open: boolean };
 
 /** Most items shown at once (the oldest goes first). */
 const MAX_ITEMS = 3;
@@ -42,7 +47,7 @@ function applyLayout(l: Layout): void {
   const pct = Math.min(100, Math.max(30, Math.round(l.opacity)));
   document.documentElement.style.setProperty("--overlay-alpha", String(pct / 100));
   seconds = Math.min(60, Math.max(3, Math.round(l.seconds)));
-  setDrawerHint(l.sosKey);
+  setDrawerHint(l.sosKey, l.miningKey);
 }
 
 /** The SOS key's state: one urgent line, replaced by the next one. */
@@ -71,6 +76,7 @@ function show(b: Banner, secs = seconds): HTMLLIElement {
 
 async function start(): Promise<void> {
   initDrawer();
+  initPicker();
   try {
     applyLayout(await invoke<Layout>("overlay_layout"));
   } catch {
@@ -82,6 +88,8 @@ async function start(): Promise<void> {
     else if (p.type === "layout") applyLayout(p.layout);
     else if (p.type === "drawer") setDrawerOpen(p.open);
     else if (p.type === "sos") showSos(p.state, p.text, p.seconds);
+    else if (p.type === "mining") setMiningView(p.mining);
+    else if (p.type === "pick") setPicking(p.open);
   };
   await invoke("overlay_subscribe", { onPush: ch }).catch(() => undefined);
 }
