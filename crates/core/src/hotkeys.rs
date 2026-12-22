@@ -18,6 +18,18 @@
 //!   [`SOS_CONFIRM`] (3 s); a second press within that time sends; no second
 //!   press disarms silently. Pure state machine with the clock passed in.
 //!
+//! - **In game** ([`Shared::check_keys`]): Star Citizen reads the keyboard
+//!   through raw input with `RIDEV_NOHOTKEYS`, which switches every other
+//!   program's `RegisterHotKey` combinations off while it has focus, so
+//!   `WM_HOTKEY` never arrives there (the maintainer's test, Dec 22; Smart
+//!   Citizen found the same, its #523). While the game's window is in front,
+//!   and only then, the hotkey thread looks at its own combinations' keys
+//!   every [`KEY_CHECK_EVERY`] (`GetAsyncKeyState`: no hook, nothing sent,
+//!   no other key asked about; the game still gets the keys). It learns
+//!   which window is in front from Windows' foreground event, so with the
+//!   game in the background it still only waits. One press is one action
+//!   however it arrived ([`SAME_PRESS`]).
+//!
 //! The Windows calls live in `hotkey_win` (Windows only, `unsafe` with
 //! `SAFETY:` notes); everything here is portable and tested on Linux with a
 //! fake backend.
@@ -36,6 +48,14 @@ pub const DEFAULT_SOS: &str = "Ctrl+Shift+S";
 pub const SOS_CONFIRM: Duration = Duration::from_secs(3);
 /// The hotkey thread's name (CI looks for it).
 pub const THREAD_NAME: &str = "asop-hotkeys";
+/// While the game is in front, its keys are looked at this often.
+pub const KEY_CHECK_EVERY: Duration = Duration::from_millis(50);
+/// A press seen both ways (`WM_HOTKEY` and a key check) within this is one
+/// press. Two presses seen the same way are always two (a quick double tap
+/// of the SOS key, or the CI mining check pressing again at once).
+pub const SAME_PRESS: Duration = Duration::from_millis(300);
+/// The modifier keys' virtual-key codes, by [`mods`] bit (Win has two keys).
+pub const MODIFIER_VKS: [(u8, &[u32]); 4] = [(mods::SHIFT, &[0x10]), (mods::CTRL, &[0x11]), (mods::ALT, &[0x12]), (mods::WIN, &[0x5B, 0x5C])];
 /// Longest binding text accepted from the UI or the settings file.
 pub const MAX_BINDING_LEN: usize = 40;
 
@@ -324,8 +344,18 @@ struct Plan {
 /// [`Shared::pressed`] for each `WM_HOTKEY`.
 pub struct Shared {
     plan: Mutex<Plan>,
+    checks: Mutex<Checks>,
     on_press: OnPress,
     on_change: OnChange,
+}
+
+/// Key checks' memory (hotkey thread).
+#[derive(Default)]
+struct Checks {
+    /// Whether each combination's key was down at the last look.
+    down: Vec<(HotkeyAction, bool)>,
+    /// When each action last fired, and whether a key check found it.
+    fired: Vec<(HotkeyAction, Instant, bool)>,
 }
 
 impl Shared {
@@ -357,8 +387,59 @@ impl Shared {
 
     /// A `WM_HOTKEY` with this id arrived (thread side). Unknown ids are ignored.
     pub fn pressed(&self, id: i32) {
+        self.pressed_at(id, Instant::now());
+    }
+
+    /// [`Self::pressed`] at `now`.
+    pub fn pressed_at(&self, id: i32, now: Instant) {
         if let Some(a) = HotkeyAction::from_id(id) {
-            (self.on_press)(a);
+            self.fire(a, now, false);
+        }
+    }
+
+    /// Run the action unless the same press, seen the other way, already
+    /// did ([`SAME_PRESS`]). `checked`: a key check found it.
+    fn fire(&self, a: HotkeyAction, now: Instant, checked: bool) {
+        {
+            let mut c = self.checks.lock().unwrap_or_else(|e| e.into_inner());
+            if c.fired.iter().any(|(x, t, k)| *x == a && *k != checked && now.saturating_duration_since(*t) < SAME_PRESS) {
+                return;
+            }
+            c.fired.retain(|(x, _, _)| *x != a);
+            c.fired.push((a, now, checked));
+        }
+        (self.on_press)(a);
+    }
+
+    /// The game came to the front: what is held now is no press. `down(vk)`
+    /// says whether a key is down (`GetAsyncKeyState` on Windows).
+    pub fn begin_checks(&self, down: impl Fn(u32) -> bool) {
+        let wanted = self.wanted();
+        let mut c = self.checks.lock().unwrap_or_else(|e| e.into_inner());
+        c.down = wanted.iter().map(|w| (w.action, down(w.vk))).collect();
+    }
+
+    /// One look with the game in front: each combination whose key went
+    /// down since the last look, with exactly its modifiers held, fires.
+    /// The modifiers are asked about only for a key that just went down.
+    pub fn check_keys(&self, down: impl Fn(u32) -> bool, now: Instant) {
+        let mut hits = Vec::new();
+        {
+            let wanted = self.wanted();
+            let mut c = self.checks.lock().unwrap_or_else(|e| e.into_inner());
+            let mut next = Vec::with_capacity(wanted.len());
+            for w in wanted {
+                let is = down(w.vk);
+                let was = c.down.iter().find(|(a, _)| *a == w.action).is_some_and(|(_, d)| *d);
+                if is && !was && MODIFIER_VKS.iter().all(|(bit, vks)| vks.iter().any(|vk| down(*vk)) == (w.mods & bit != 0)) {
+                    hits.push(w.action);
+                }
+                next.push((w.action, is));
+            }
+            c.down = next;
+        }
+        for a in hits {
+            self.fire(a, now, true);
         }
     }
 }
@@ -413,7 +494,7 @@ impl HotkeyService {
     /// return quickly; `on_change` is told whenever what is registered
     /// changed (Settings shows it).
     pub fn new(backend: Arc<dyn Backend>, on_press: impl Fn(HotkeyAction) + Send + Sync + 'static, on_change: impl Fn() + Send + Sync + 'static) -> Self {
-        let shared = Arc::new(Shared { plan: Mutex::default(), on_press: Arc::new(on_press), on_change: Arc::new(on_change) });
+        let shared = Arc::new(Shared { plan: Mutex::default(), checks: Mutex::default(), on_press: Arc::new(on_press), on_change: Arc::new(on_change) });
         Self { backend, shared, running: Mutex::new(None) }
     }
 
@@ -913,5 +994,77 @@ pub(crate) mod tests {
         assert_eq!(svc.state(HotkeyAction::Drawer), KeyState::Off);
         #[cfg(not(windows))]
         assert!(HotkeyService::new(system(), |_| {}, || {}).start(&defaults()).is_err());
+    }
+
+    #[test]
+    fn key_checks_fire_once_per_press_with_exact_modifiers() {
+        let fake = Arc::new(FakeBackend::default());
+        let (svc, pressed, _) = service(&fake);
+        svc.start(&defaults()).unwrap();
+        let held: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let h = held.clone();
+        let down = move |vk: u32| h.lock().unwrap().contains(&vk);
+        let set = |keys: &[u32]| *held.lock().unwrap() = keys.to_vec();
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // Held when the game comes to the front: no press.
+        set(&[0x11, 0x10, 0x4F]);
+        svc.shared.begin_checks(&down);
+        svc.shared.check_keys(&down, at(0));
+        assert!(pressed.lock().unwrap().is_empty());
+        // Let go, then Ctrl+Shift+O: one drawer press, not repeated while held.
+        set(&[]);
+        svc.shared.check_keys(&down, at(50));
+        set(&[0x11, 0x10, 0x4F]);
+        svc.shared.check_keys(&down, at(400));
+        svc.shared.check_keys(&down, at(450));
+        svc.shared.check_keys(&down, at(900));
+        assert_eq!(*pressed.lock().unwrap(), vec![HotkeyAction::Drawer]);
+        // The same press also arriving as WM_HOTKEY is still one press.
+        svc.shared.pressed_at(HotkeyAction::Drawer.id(), at(420));
+        assert_eq!(pressed.lock().unwrap().len(), 1);
+        // Two WM_HOTKEY presses 100 ms apart are two presses (a quick double tap).
+        svc.shared.pressed_at(HotkeyAction::Mining.id(), at(10_000));
+        svc.shared.pressed_at(HotkeyAction::Mining.id(), at(10_100));
+        assert_eq!(pressed.lock().unwrap().iter().filter(|a| **a == HotkeyAction::Mining).count(), 2);
+        pressed.lock().unwrap().retain(|a| *a != HotkeyAction::Mining);
+        // O with Ctrl only, or with Ctrl+Shift+Alt: not the binding.
+        set(&[]);
+        svc.shared.check_keys(&down, at(1000));
+        set(&[0x11, 0x4F]);
+        svc.shared.check_keys(&down, at(1500));
+        set(&[]);
+        svc.shared.check_keys(&down, at(1550));
+        set(&[0x11, 0x10, 0x12, 0x4F]);
+        svc.shared.check_keys(&down, at(2000));
+        assert_eq!(pressed.lock().unwrap().len(), 1);
+        // Right-hand Win counts as Win for a Win binding.
+        svc.start(&[(HotkeyAction::Drawer, b("Win+F9"), None)]).unwrap();
+        set(&[]);
+        svc.shared.check_keys(&down, at(2100));
+        set(&[0x5C, 0x78]);
+        svc.shared.check_keys(&down, at(2600));
+        assert_eq!(*pressed.lock().unwrap(), vec![HotkeyAction::Drawer, HotkeyAction::Drawer]);
+        // SOS twice, a second apart: two presses (arming, then sending).
+        svc.start(&defaults()).unwrap();
+        for (i, ms) in [4000u64, 5000].into_iter().enumerate() {
+            set(&[]);
+            svc.shared.check_keys(&down, at(ms - 100));
+            set(&[0x11, 0x10, 0x53]);
+            svc.shared.check_keys(&down, at(ms));
+            assert_eq!(pressed.lock().unwrap().iter().filter(|a| **a == HotkeyAction::Sos).count(), i + 1);
+        }
+        // Escape only while the drawer is open.
+        set(&[]);
+        svc.shared.check_keys(&down, at(6000));
+        set(&[VK_ESCAPE]);
+        svc.shared.check_keys(&down, at(6100));
+        assert!(!pressed.lock().unwrap().contains(&HotkeyAction::Close));
+        svc.set_escape(true);
+        set(&[]);
+        svc.shared.check_keys(&down, at(6200));
+        set(&[VK_ESCAPE]);
+        svc.shared.check_keys(&down, at(6300));
+        assert_eq!(pressed.lock().unwrap().last(), Some(&HotkeyAction::Close));
     }
 }
