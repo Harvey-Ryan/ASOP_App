@@ -172,7 +172,7 @@ fn run(shared: &Shared, ready: mpsc::Sender<u32>) {
     GAME_FRONT.with(|f| f.set(is_game(unsafe { GetForegroundWindow() })));
     shared.register_all(unregister, register);
     let _ = ready.send(tid);
-    let handle = |m: &MSG| match m.message {
+    let handle = |m: &MSG| match { eprintln!("PROBE msg 0x{:x} w {}", m.message, m.wParam); m.message } {
         WM_HOTKEY => shared.pressed(m.wParam as i32),
         WM_REBIND => shared.register_all(unregister, register),
         _ => {}

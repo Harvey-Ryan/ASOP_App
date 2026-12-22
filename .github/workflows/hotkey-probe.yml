@@ -34,6 +34,8 @@ jobs:
         run: npm run build
       - name: Release build
         run: cargo build --release --locked -p asop-player
-      - name: Probe
+      - name: Demo build
+        run: cargo build --release --locked -p asop-player --features ui-demo
+      - name: Mining check with traces
         shell: pwsh
-        run: ./.github/scripts/hotkey_probe.ps1 -Exe target/release/asop-player.exe
+        run: ./.github/scripts/mining_check.ps1 -Exe target/release/asop-player.exe -Budget budget.json
