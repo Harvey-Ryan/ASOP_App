@@ -399,6 +399,7 @@ impl Shared {
     fn fire(&self, a: HotkeyAction, now: Instant) {
         {
             let mut c = self.checks.lock().unwrap_or_else(|e| e.into_inner());
+            eprintln!("PROBE fire {a:?}");
             if c.fired.iter().any(|(x, t)| *x == a && now.saturating_duration_since(*t) < SAME_PRESS) {
                 return;
             }
@@ -428,6 +429,9 @@ impl Shared {
             for w in wanted {
                 let is = down(w.vk);
                 let was = c.down.iter().find(|(a, _)| *a == w.action).is_some_and(|(_, d)| *d);
+                if is && !was {
+                    eprintln!("PROBE key {:?} went down", w.action);
+                }
                 if is && !was && MODIFIER_VKS.iter().all(|(bit, vks)| vks.iter().any(|vk| down(*vk)) == (w.mods & bit != 0)) {
                     hits.push(w.action);
                 }

@@ -76,6 +76,7 @@ fn is_game(hwnd: HWND) -> bool {
 
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
     GAME_FRONT.with(|f| f.set(is_game(hwnd)));
+    eprintln!("PROBE foreground {:?} class {} title {} game {}", hwnd, window_text(hwnd, true), window_text(hwnd, false), is_game(hwnd));
 }
 
 fn key_down(vk: u32) -> bool {
@@ -166,6 +167,9 @@ fn run(shared: &Shared, ready: mpsc::Sender<u32>) {
     let mut next = Instant::now();
     'outer: loop {
         let front = !hook.is_null() && GAME_FRONT.with(Cell::get);
+        if front != checking {
+            eprintln!("PROBE checking {front}");
+        }
         if front && !checking {
             shared.begin_checks(key_down);
             next = Instant::now() + KEY_CHECK_EVERY;
