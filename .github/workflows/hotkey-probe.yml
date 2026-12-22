@@ -36,6 +36,14 @@ jobs:
         run: cargo build --release --locked -p asop-player
       - name: Demo build
         run: cargo build --release --locked -p asop-player --features ui-demo
+      - name: Screenshots (as in the full run)
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/screenshots.ps1 -Exe target/release/asop-player.exe -Out screenshots
+      - name: Hotkey proof (as in the full run)
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/hotkey_check.ps1 -Exe target/release/asop-player.exe
       - name: Mining check with traces
         shell: pwsh
         run: ./.github/scripts/mining_check.ps1 -Exe target/release/asop-player.exe -Budget budget.json
