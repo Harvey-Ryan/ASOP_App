@@ -38,8 +38,9 @@ function State($tag) {
   $main = [P]::FindWindowW([NullString]::Value, 'ASOP Player'); $ov = [P]::FindWindowW([NullString]::Value, 'ASOP Overlay')
   Log "$tag | main: $([P]::Answers($main)) | overlay: $([P]::Info($ov)) | fg: $([P]::GetForegroundWindow())"
 }
-function Find($root, $name) {
-  $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+function Find($root, $name, [switch]$Id) {
+  $prop = if ($Id) { [System.Windows.Automation.AutomationElement]::AutomationIdProperty } else { [System.Windows.Automation.AutomationElement]::NameProperty }
+  $c = New-Object System.Windows.Automation.PropertyCondition($prop, $name)
   $sw = [Diagnostics.Stopwatch]::StartNew()
   while ($sw.Elapsed.TotalSeconds -lt 20) {
     $e = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
@@ -91,14 +92,14 @@ foreach ($scenario in 'main-open', 'tray') {
     $nav = Find $root 'Settings'
     if (-not $nav) { Log 'Settings link not found' } else {
       Log "Settings link: $(Press $nav)"; Start-Sleep 3
-      $sw1 = Find $root 'Show the overlay in game'
+      $sw1 = Find $root 'overlay-on' -Id
       if (-not $sw1) { Log 'overlay switch not found' } else {
         Log "switch type: $($sw1.Current.ControlType.ProgrammaticName)"
         Log "switch OFF: $(Press $sw1)"
         for ($i = 0; $i -lt 4; $i++) { Start-Sleep 3; State "after off +$(3 * ($i + 1)) s" }
         $root = [System.Windows.Automation.AutomationElement]::FromHandle([P]::FindWindowW([NullString]::Value, 'ASOP Player'))
-        $sw1 = Find $root 'Show the overlay in game'
-        if ($sw1) { Log "switch ON: $(Press $sw1)" }
+        $sw1 = Find $root 'overlay-on' -Id
+        if ($sw1) { Log "switch enabled before ON: $($sw1.Current.IsEnabled)"; Log "switch ON: $(Press $sw1)" }
         for ($i = 0; $i -lt 6; $i++) { Start-Sleep 3; State "after on +$(3 * ($i + 1)) s" }
       }
     }
