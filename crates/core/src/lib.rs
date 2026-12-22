@@ -37,6 +37,7 @@ pub mod gamelog;
 pub mod hotkeys;
 pub mod mining;
 pub mod jobs;
+pub mod launcher;
 pub mod modules;
 pub mod net;
 pub mod notify;

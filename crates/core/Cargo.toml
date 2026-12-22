@@ -16,6 +16,9 @@ url = "=2.5.9"
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 # TLS: ring crypto provider only (no aws-lc-rs, no C++/cmake build).
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+# SHA-256 for the launcher tab's backup check and asar integrity records
+# (launcher.rs). Already in the tree at this version as rustls' crypto.
+ring = "=0.17.14"
 
 [target.'cfg(windows)'.dependencies]
 # Already in the tree through Tauri; adds only binding modules: Credential
