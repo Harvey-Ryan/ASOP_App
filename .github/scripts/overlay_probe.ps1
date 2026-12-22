@@ -35,7 +35,7 @@ public static class P {
 '@
 function Log($m) { Write-Host ("[{0:HH:mm:ss.fff}] {1}" -f (Get-Date), $m) }
 function State($tag) {
-  $main = [P]::FindWindowW($null, 'ASOP Player'); $ov = [P]::FindWindowW($null, 'ASOP Overlay')
+  $main = [P]::FindWindowW([NullString]::Value, 'ASOP Player'); $ov = [P]::FindWindowW([NullString]::Value, 'ASOP Overlay')
   Log "$tag | main: $([P]::Answers($main)) | overlay: $([P]::Info($ov)) | fg: $([P]::GetForegroundWindow())"
 }
 function Find($root, $name) {
@@ -86,7 +86,7 @@ foreach ($scenario in 'main-open', 'tray') {
   Set-Content -Encoding utf8 -Path (Join-Path $fakeRoot 'LIVE\Game.log') -Value '<2026-12-22T00:00:00.000Z> Log started'
   for ($i = 0; $i -lt 8; $i++) { Start-Sleep 5; State "game +$(5 * ($i + 1)) s" }
   if ($scenario -eq 'main-open') {
-    $main = [P]::FindWindowW($null, 'ASOP Player')
+    $main = [P]::FindWindowW([NullString]::Value, 'ASOP Player')
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($main)
     $nav = Find $root 'Settings'
     if (-not $nav) { Log 'Settings link not found' } else {
@@ -96,7 +96,7 @@ foreach ($scenario in 'main-open', 'tray') {
         Log "switch type: $($sw1.Current.ControlType.ProgrammaticName)"
         Log "switch OFF: $(Press $sw1)"
         for ($i = 0; $i -lt 4; $i++) { Start-Sleep 3; State "after off +$(3 * ($i + 1)) s" }
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle([P]::FindWindowW($null, 'ASOP Player'))
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle([P]::FindWindowW([NullString]::Value, 'ASOP Player'))
         $sw1 = Find $root 'Show the overlay in game'
         if ($sw1) { Log "switch ON: $(Press $sw1)" }
         for ($i = 0; $i -lt 6; $i++) { Start-Sleep 3; State "after on +$(3 * ($i + 1)) s" }
