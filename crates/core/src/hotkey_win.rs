@@ -22,7 +22,7 @@
 //!   (`SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`, out of context: delivered
 //!   to this thread's queue, nothing loaded into any other process). While
 //!   the window in front is the game's (class `CryENGINE` or title `Star
-//!   Citizen`), it waits with `MsgWaitForMultipleObjects` for at most
+//!   Citizen`) or the overlay's own, it waits with `MsgWaitForMultipleObjects` for at most
 //!   [`KEY_CHECK_EVERY`] and then looks at its own combinations' keys
 //!   ([`Shared::check_keys`], `GetAsyncKeyState`). Any other window in front:
 //!   back to `GetMessageW`.
@@ -36,12 +36,12 @@ use std::time::Instant;
 use std::ptr;
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows_sys::Win32::Foundation::{HWND, WAIT_TIMEOUT};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextW, MsgWaitForMultipleObjects, PeekMessageW, PostThreadMessageW, EVENT_SYSTEM_FOREGROUND, MSG, PM_NOREMOVE, PM_REMOVE,
+    GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextW, GetWindowThreadProcessId, MsgWaitForMultipleObjects, PeekMessageW, PostThreadMessageW, EVENT_SYSTEM_FOREGROUND, MSG, PM_NOREMOVE, PM_REMOVE,
     QS_ALLINPUT, WINEVENT_OUTOFCONTEXT, WM_APP, WM_HOTKEY, WM_QUIT,
 };
 
@@ -69,9 +69,23 @@ fn window_text(hwnd: HWND, class: bool) -> String {
     String::from_utf16_lossy(&buf[..n.clamp(0, buf.len() as i32) as usize])
 }
 
-/// Whether `hwnd` is the game's window (only Windows is asked, never the game).
+/// Whether `hwnd` is the game's window (only Windows is asked, never the
+/// game), or this app's own overlay. Opening the drawer over the game makes
+/// Windows report the overlay in front for a moment even when it is refused
+/// the foreground and the game keeps it (seen in CI, Dec 22): counting the
+/// overlay too keeps the keys checked, so the same key closes the drawer.
 fn is_game(hwnd: HWND) -> bool {
-    !hwnd.is_null() && (window_text(hwnd, true) == GAME_CLASS || window_text(hwnd, false) == GAME_TITLE)
+    if hwnd.is_null() {
+        return false;
+    }
+    if window_text(hwnd, true) == GAME_CLASS || window_text(hwnd, false) == GAME_TITLE {
+        return true;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a live u32 the call fills; a stale handle returns 0.
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    // SAFETY: no arguments.
+    pid == unsafe { GetCurrentProcessId() } && window_text(hwnd, false) == crate::overlay::TITLE
 }
 
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
