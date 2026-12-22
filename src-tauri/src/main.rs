@@ -497,9 +497,15 @@ impl OverlayState {
 /// [`sync_hotkeys`] on the blocking pool: the hotkeys follow the overlay.
 fn request_overlay_sync(app: &AppHandle) {
     let h = app.clone();
-    let _ = app.run_on_main_thread(move || sync_overlay(&h));
-    let h = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Posted from the blocking pool, so it always waits its turn on the
+        // event loop. Called on the main thread, `run_on_main_thread` runs
+        // at once instead: a sync command (the overlay switch, the theme,
+        // Reset) then built or destroyed the overlay's web view inside the
+        // main window's own call, which left it half-built and the app
+        // frozen (the maintainer's in-game test, Dec 22).
+        let o = h.clone();
+        let _ = h.run_on_main_thread(move || sync_overlay(&o));
         sync_hotkeys(&h);
         sync_mining(&h);
     });
@@ -756,8 +762,13 @@ async fn set_hotkey(which: String, binding: String, app: AppHandle) -> UiResult<
 #[tauri::command]
 fn overlay_drawer_close(window: tauri::Window, app: AppHandle) -> UiResult<()> {
     from_overlay(&window)?;
+    // Queued from the blocking pool, never run inside the overlay's own call
+    // (see `request_overlay_sync`): closing the drawer may destroy the overlay.
     let h = app.clone();
-    let _ = app.run_on_main_thread(move || set_drawer(&h, Some(false)));
+    tauri::async_runtime::spawn_blocking(move || {
+        let o = h.clone();
+        let _ = h.run_on_main_thread(move || set_drawer(&o, Some(false)));
+    });
     Ok(())
 }
 
