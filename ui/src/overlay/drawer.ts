@@ -58,6 +58,7 @@ const root = document.getElementById("drawer") as HTMLElement;
 const body = h("div", "drawer-body");
 const status = h("p", "drawer-status");
 const tabBar = h("nav", "drawer-tabs");
+const sectionTitle = h("h2", "drawer-section");
 let current: TabId = "events";
 let hint = "";
 let miningKey = "";
@@ -211,6 +212,7 @@ async function load(tab: TabId): Promise<void> {
   const mine = ++seq;
   current = tab;
   for (const b of tabBar.querySelectorAll("button")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
+  sectionTitle.textContent = TABS.find((t) => t.id === tab)?.label ?? "";
   try {
     const view = await VIEWS[tab]();
     if (mine === seq) body.replaceChildren(view);
@@ -232,8 +234,10 @@ export function initDrawer(): void {
   const close = h("button", "dbtn dbtn-quiet", "Close");
   close.type = "button";
   close.addEventListener("click", () => void invoke("overlay_drawer_close").catch(() => undefined));
-  const head = h("header", "drawer-head", h("h1", "drawer-title", "ASOP"), tabBar, close);
-  root.replaceChildren(head, body, status);
+  tabBar.setAttribute("role", "tablist");
+  tabBar.setAttribute("aria-orientation", "vertical");
+  const head = h("header", "drawer-head", h("h1", "drawer-title", "ASOP"), sectionTitle, close);
+  root.replaceChildren(head, tabBar, body, status);
 }
 
 /** The keys' names, for the hints. */
