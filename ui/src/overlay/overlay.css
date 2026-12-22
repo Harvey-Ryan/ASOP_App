@@ -104,7 +104,7 @@ body.drawer-open {
   display: grid;
   grid-template-columns: auto 1fr;
   grid-template-rows: auto 1fr auto;
-  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
   color: var(--text);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
