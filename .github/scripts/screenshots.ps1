@@ -25,16 +25,18 @@
   after it appears, then again after the app has ended (what lies behind
   it). Checked when the overlay page is part of the build
   (ui/dist/overlay.html), with the overlay at 100 % opacity so the theme's
-  colours are drawn unblended: the theme's --surface appears (the banner
-  items are drawn, in the theme) and the bottom eighth of the window, where
-  no item is, matches what lies behind it (see-through, not a black box).
+  colours are drawn unblended: the theme's --text appears (the banner
+  items are drawn, in the theme, as HUD-style text with no box) and the
+  bottom eighth of the window, where no item is, matches what lies behind
+  it (see-through, not a black box).
 
   The overlay drawer too (`<theme>-drawer.png`, Phase 2b): Ctrl+Shift+O is
   sent with SendInput while the overlay is up, and the (now bigger) window
   is copied 3 s later. Checked when the drawer is part of the build
-  (ui/dist/overlay.html holds id="drawer"): its most common colour is the
-  theme's --bg or --surface, the theme's --accent appears, and it holds more
-  than 40 distinct colours.
+  (ui/dist/overlay.html holds id="drawer"): the drawer is see-through, so its
+  most common colour is within 48 per channel of the theme's --bg (the bg
+  blended with what lies behind), the theme's --accent appears, and it holds
+  more than 40 distinct colours.
 
 .PARAMETER Exe  Path to the ui-demo exe.
 .PARAMETER Out  Folder for the PNG files.
@@ -138,6 +140,14 @@ function Shot-Rect($r) {
   $bmp
 }
 
+# Whether two hex colours are within $d of each other in every channel.
+function Near([string]$a, [string]$b, [int]$d) {
+  foreach ($i in 0, 2, 4) {
+    if ([Math]::Abs([Convert]::ToInt32($a.Substring($i, 2), 16) - [Convert]::ToInt32($b.Substring($i, 2), 16)) -gt $d) { return $false }
+  }
+  $true
+}
+
 # Share of pixels (every 2nd) in the bottom eighth that are the same in both pictures.
 function Same-Bottom([System.Drawing.Bitmap]$a, [System.Drawing.Bitmap]$b) {
   $same = 0; $all = 0
@@ -234,7 +244,7 @@ try {
     $dline = "saved {0} ({1}x{2}, SendInput {3} of 6); most common #{4} (bg #{5} / surface #{6}), accent pixels {7}, distinct colours {8}" -f $dfile, $dbmp.Width, $dbmp.Height, $sent, $dst.Top, (ThemeVar $theme 'bg'), (ThemeVar $theme 'surface'), $dst.Accent, $dst.Distinct
     $dbmp.Dispose()
     if ($drawerBuilt) {
-      $dok = ($dst.Top -eq (ThemeVar $theme 'bg') -or $dst.Top -eq (ThemeVar $theme 'surface')) -and $dst.Accent -gt 0 -and $dst.Distinct -gt 40
+      $dok = (Near $dst.Top (ThemeVar $theme 'bg') 48) -and $dst.Accent -gt 0 -and $dst.Distinct -gt 40
       Write-Host "$dline -> $(if ($dok) { 'ok' } else { 'FAIL' })"
       if (-not $dok) { $failed += "$theme/drawer (picture check)" }
     } else {
@@ -243,11 +253,11 @@ try {
     Stop-App
     Start-Sleep -Seconds 1
     $behind = Shot-Rect $r
-    $surface = ThemeVar $theme 'surface'
+    $surface = ThemeVar $theme 'text'
     $st = Stats $bmp $surface
     $same = Same-Bottom $bmp $behind
     $behind.Dispose()
-    $line = "saved {0} ({1}x{2}); surface #{3} pixels sampled: {4}; bottom eighth same as behind: {5:P0}" -f $file, $bmp.Width, $bmp.Height, $surface, $st.Accent, $same
+    $line = "saved {0} ({1}x{2}); text #{3} pixels sampled: {4}; bottom eighth same as behind: {5:P0}" -f $file, $bmp.Width, $bmp.Height, $surface, $st.Accent, $same
     $bmp.Dispose()
     if ($overlayBuilt) {
       $ok = ($st.Accent -gt 0) -and ($same -ge 0.9)
