@@ -50,7 +50,9 @@ pub const SOS_CONFIRM: Duration = Duration::from_secs(3);
 pub const THREAD_NAME: &str = "asop-hotkeys";
 /// While the game is in front, its keys are looked at this often.
 pub const KEY_CHECK_EVERY: Duration = Duration::from_millis(50);
-/// A press seen twice (`WM_HOTKEY` and a key check) within this is one press.
+/// A press seen both ways (`WM_HOTKEY` and a key check) within this is one
+/// press. Two presses seen the same way are always two (a quick double tap
+/// of the SOS key, or the CI mining check pressing again at once).
 pub const SAME_PRESS: Duration = Duration::from_millis(300);
 /// The modifier keys' virtual-key codes, by [`mods`] bit (Win has two keys).
 pub const MODIFIER_VKS: [(u8, &[u32]); 4] = [(mods::SHIFT, &[0x10]), (mods::CTRL, &[0x11]), (mods::ALT, &[0x12]), (mods::WIN, &[0x5B, 0x5C])];
@@ -352,8 +354,8 @@ pub struct Shared {
 struct Checks {
     /// Whether each combination's key was down at the last look.
     down: Vec<(HotkeyAction, bool)>,
-    /// When each action last fired.
-    fired: Vec<(HotkeyAction, Instant)>,
+    /// When each action last fired, and whether a key check found it.
+    fired: Vec<(HotkeyAction, Instant, bool)>,
 }
 
 impl Shared {
@@ -391,19 +393,20 @@ impl Shared {
     /// [`Self::pressed`] at `now`.
     pub fn pressed_at(&self, id: i32, now: Instant) {
         if let Some(a) = HotkeyAction::from_id(id) {
-            self.fire(a, now);
+            self.fire(a, now, false);
         }
     }
 
-    /// Run the action unless the same press already did ([`SAME_PRESS`]).
-    fn fire(&self, a: HotkeyAction, now: Instant) {
+    /// Run the action unless the same press, seen the other way, already
+    /// did ([`SAME_PRESS`]). `checked`: a key check found it.
+    fn fire(&self, a: HotkeyAction, now: Instant, checked: bool) {
         {
             let mut c = self.checks.lock().unwrap_or_else(|e| e.into_inner());
-            if c.fired.iter().any(|(x, t)| *x == a && now.saturating_duration_since(*t) < SAME_PRESS) {
+            if c.fired.iter().any(|(x, t, k)| *x == a && *k != checked && now.saturating_duration_since(*t) < SAME_PRESS) {
                 return;
             }
-            c.fired.retain(|(x, _)| *x != a);
-            c.fired.push((a, now));
+            c.fired.retain(|(x, _, _)| *x != a);
+            c.fired.push((a, now, checked));
         }
         (self.on_press)(a);
     }
@@ -436,7 +439,7 @@ impl Shared {
             c.down = next;
         }
         for a in hits {
-            self.fire(a, now);
+            self.fire(a, now, true);
         }
     }
 }
@@ -1020,6 +1023,11 @@ pub(crate) mod tests {
         // The same press also arriving as WM_HOTKEY is still one press.
         svc.shared.pressed_at(HotkeyAction::Drawer.id(), at(420));
         assert_eq!(pressed.lock().unwrap().len(), 1);
+        // Two WM_HOTKEY presses 100 ms apart are two presses (a quick double tap).
+        svc.shared.pressed_at(HotkeyAction::Mining.id(), at(10_000));
+        svc.shared.pressed_at(HotkeyAction::Mining.id(), at(10_100));
+        assert_eq!(pressed.lock().unwrap().iter().filter(|a| **a == HotkeyAction::Mining).count(), 2);
+        pressed.lock().unwrap().retain(|a| *a != HotkeyAction::Mining);
         // O with Ctrl only, or with Ctrl+Shift+Alt: not the binding.
         set(&[]);
         svc.shared.check_keys(&down, at(1000));
