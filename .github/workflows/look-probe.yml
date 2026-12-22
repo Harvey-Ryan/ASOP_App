@@ -1,0 +1,61 @@
+# TEMP probe (branch audit/overlay-look, never merged).
+name: Overlay look probe
+on:
+  push:
+    branches: ["audit/overlay-look"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-cargo-
+      - name: npm ci
+        working-directory: ui
+        run: npm ci
+      - name: Build UI
+        working-directory: ui
+        run: npm run build
+      - name: Release build
+        run: cargo build --release --locked -p asop-player
+      - name: Demo build
+        run: cargo build --release --locked -p asop-player --features ui-demo
+      - name: Screenshots
+        shell: pwsh
+        continue-on-error: true
+        run: ./.github/scripts/screenshots.ps1 -Exe target/release/asop-player.exe -Out screenshots
+      - name: Print overlay pictures
+        shell: pwsh
+        run: |
+          foreach ($f in 'toad-overlay', 'toad-drawer', 'asop-drawer') {
+            $p = "screenshots/$f.png"
+            if (Test-Path $p) {
+              Add-Type -AssemblyName System.Drawing
+              $b = [System.Drawing.Bitmap]::FromFile((Resolve-Path $p))
+              $ms = New-Object IO.MemoryStream
+              $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+              $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+              $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 80L
+              $b.Save($ms, $enc, $ep)
+              $s = [Convert]::ToBase64String($ms.ToArray())
+              Write-Host "IMG $f BEGIN"
+              for ($i = 0; $i -lt $s.Length; $i += 4000) { Write-Host ("IMG " + $s.Substring($i, [Math]::Min(4000, $s.Length - $i))) }
+              Write-Host "IMG $f END"
+            }
+          }
