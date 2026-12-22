@@ -89,10 +89,15 @@ foreach ($scenario in 'main-open', 'tray') {
   if ($scenario -eq 'main-open') {
     $main = [P]::FindWindowW([NullString]::Value, 'ASOP Player')
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($main)
-    $nav = Find $root 'Settings'
-    if (-not $nav) { Log 'Settings link not found' } else {
-      Log "Settings link: $(Press $nav)"; Start-Sleep 3
+    $sw1 = $null
+    for ($try = 1; $try -le 3 -and -not $sw1; $try++) {
+      $root = [System.Windows.Automation.AutomationElement]::FromHandle([P]::FindWindowW([NullString]::Value, 'ASOP Player'))
+      $nav = Find $root 'Settings'
+      if ($nav) { Log "Settings link (try $try): $(Press $nav) [$($nav.Current.ControlType.ProgrammaticName)]"; Start-Sleep 3 }
       $sw1 = Find $root 'overlay-on' -Id
+    }
+    $nav = $true
+    if (-not $nav) { Log 'Settings link not found' } else {
       if (-not $sw1) { Log 'overlay switch not found' } else {
         Log "switch type: $($sw1.Current.ControlType.ProgrammaticName)"
         Log "switch OFF: $(Press $sw1)"
