@@ -34,6 +34,11 @@ type OverlayPush =
   | { type: "mining"; mining: MiningView }
   | { type: "pick"; open: boolean };
 
+/** How long an item takes to fade out (overlay.css `.item` transition). */
+const FADE_MS = 600;
+/** The note shown once when the overlay starts with the game. */
+const START_NOTE_SECONDS = 5;
+
 /** Most items shown at once (the oldest goes first). */
 const MAX_ITEMS = 3;
 
@@ -61,27 +66,45 @@ function showSos(state: string, text: string, secs: number): void {
 function show(b: Banner, secs = seconds): HTMLLIElement {
   const item = document.createElement("li");
   item.className = b.urgent ? "item item-urgent" : "item";
-  const title = document.createElement("p");
+  const mark = document.createElement("span");
+  mark.className = "item-mark";
+  mark.setAttribute("aria-hidden", "true");
+  const text = document.createElement("p");
+  text.className = "item-text";
+  const title = document.createElement("span");
   title.className = "item-title";
   title.textContent = b.title;
-  const body = document.createElement("p");
-  body.className = "item-body";
-  body.textContent = b.body;
-  item.append(title, body);
+  text.append(title);
+  if (b.body) {
+    const body = document.createElement("span");
+    body.className = "item-body";
+    body.textContent = b.body;
+    text.append(body);
+  }
+  item.append(mark, text);
   list.append(item);
   while (list.children.length > MAX_ITEMS) list.firstElementChild?.remove();
-  window.setTimeout(() => item.remove(), secs * 1000);
+  // Fade out, then go: nothing lingers.
+  window.setTimeout(() => {
+    item.classList.add("leaving");
+    window.setTimeout(() => item.remove(), FADE_MS);
+  }, Math.max(0, secs * 1000 - FADE_MS));
   return item;
 }
 
 async function start(): Promise<void> {
   initDrawer();
   initPicker();
+  let drawerKey = "";
   try {
-    applyLayout(await invoke<Layout>("overlay_layout"));
+    const l = await invoke<Layout>("overlay_layout");
+    applyLayout(l);
+    drawerKey = l.drawerKey;
   } catch {
     applyTheme(OVERLAY_FALLBACK);
   }
+  // A short note that the overlay is on, then it fades like any alert.
+  show({ area: "app", title: "ASOP overlay on", body: drawerKey ? `${drawerKey} opens the drawer` : "", urgent: false }, START_NOTE_SECONDS);
   const ch = new Channel<OverlayPush>();
   ch.onmessage = (p) => {
     if (p.type === "banner") show(p.banner);
